@@ -19,6 +19,7 @@ export default function AvailabilityCutoffTab() {
   const [saving, setSaving] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
   const [error, setError] = useState('')
+  const [staleApprover, setStaleApprover] = useState(false)
 
   useEffect(() => {
     if (!currentStoreId) return
@@ -33,26 +34,35 @@ export default function AvailabilityCutoffTab() {
           .select('availability_cutoff_weekday, availability_cutoff_time, availability_approver_id')
           .eq('id', currentStoreId)
           .single(),
-        supabase.from('user_stores').select('profiles(id, first_name, last_name, role, is_active)').eq('store_id', currentStoreId),
-        supabase.from('profiles').select('id, first_name, last_name, role, is_active').eq('primary_store_id', currentStoreId),
-        supabase.from('profiles').select('id, first_name, last_name, role, is_active').in('role', ['admin', 'developer']),
+        supabase.from('user_stores').select('profiles(id, first_name, last_name, role, is_active, join_store_activity)').eq('store_id', currentStoreId),
+        supabase.from('profiles').select('id, first_name, last_name, role, is_active, join_store_activity').eq('primary_store_id', currentStoreId),
+        supabase.from('profiles').select('id, first_name, last_name, role, is_active, join_store_activity').in('role', ['admin', 'developer']),
       ])
       if (cancelled) return
       if (err) setError(err.message)
       const byId = new Map()
       ;[...(memberRows ?? []).map((r) => r.profiles), ...(primaryRows ?? []), ...(adminRows ?? [])].forEach((p) => {
-        if (p && p.is_active && APPROVER_ROLES.includes(p.role)) byId.set(p.id, p)
+        // Jeff, 2026-11-29: someone without "Join store activity" ticked (User Management) isn't
+        // selectable as approver — same rule as everywhere else on the roster / Bulletin.
+        if (p && p.is_active && p.join_store_activity !== false && APPROVER_ROLES.includes(p.role)) byId.set(p.id, p)
       })
       setCandidates(
         Array.from(byId.values()).sort((a, b) => `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`))
       )
       const wd = store?.availability_cutoff_weekday ?? 5
       const tm = String(store?.availability_cutoff_time ?? '23:59').slice(0, 5)
-      const ap = store?.availability_approver_id ?? ''
+      let ap = store?.availability_approver_id ?? ''
+      // The saved approver may have had "Join store activity" switched off since — no longer eligible.
+      if (ap && !byId.has(ap)) {
+        setStaleApprover(true)
+        ap = ''
+      } else {
+        setStaleApprover(false)
+      }
       setWeekday(wd)
       setTime(tm)
       setApproverId(ap)
-      setSaved({ weekday: wd, time: tm, approverId: ap })
+      setSaved({ weekday: wd, time: tm, approverId: store?.availability_approver_id ?? '' })
       setLoading(false)
     })()
     return () => {
@@ -77,6 +87,7 @@ export default function AvailabilityCutoffTab() {
     setSaving(false)
     if (err) return setError(err.message)
     setSaved({ weekday: Number(weekday), time, approverId })
+    setStaleApprover(false)
     setJustSaved(true)
   }
 
@@ -151,7 +162,13 @@ export default function AvailabilityCutoffTab() {
           ))}
         </select>
       </label>
-      {!approverId && (
+      {staleApprover && !approverId && (
+        <p className="mt-1 text-xs text-amber-600">
+          The previous approver no longer joins store activity, so they can't be the approver any more — pick someone else
+          and press Save.
+        </p>
+      )}
+      {!approverId && !staleApprover && (
         <p className="mt-1 text-xs text-amber-600">
           No approver set — staff can't submit changes after the cut-off until you pick someone.
         </p>
