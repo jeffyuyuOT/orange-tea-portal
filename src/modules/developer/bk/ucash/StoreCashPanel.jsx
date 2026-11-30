@@ -743,6 +743,7 @@ export default function StoreCashPanel({ stores, store, year, month, active, ent
       <Modal open={addOpen} onClose={() => setAddOpen(false)} title={`新增收支 — ${store.name}`}>
         <EntryForm
           storeId={store.id}
+          stores={stores}
           onCancel={() => setAddOpen(false)}
           onSaved={() => {
             setAddOpen(false)
