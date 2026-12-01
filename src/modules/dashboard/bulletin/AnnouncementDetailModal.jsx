@@ -101,6 +101,14 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
   // One announcement can hold several questions, each with its own options + max.
   const [voteQuestions, setVoteQuestions] = useState([newQuestion()])
   const [voteSavedDeadline, setVoteSavedDeadline] = useState(null)
+  // Jeff, 2026-12-01 (migration 0172): a vote posted to several stores is
+  // either 'store' (each store's copy is its own vote — each store sees only
+  // its own results) or 'multi' (the copies are ONE vote: everyone sees the
+  // combined results of all the stores, and a person in two of them votes
+  // once). voteHasVotes: has anyone voted yet (for 'multi', across all stores)
+  // — once true the questions/options are locked server-side too.
+  const [voteScope, setVoteScope] = useState('store')
+  const [voteHasVotes, setVoteHasVotes] = useState(false)
   const [voteRefresh, setVoteRefresh] = useState(0)
   // Defaults to just the store this modal was opened from — ticking more
   // boxes is opt-in, so behaviour for anyone who never touches this section
@@ -154,6 +162,10 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
 
   const isComplaint = category === 'customer_complaint'
   const isVote = announcementType === 'vote'
+  // Questions/options stop being editable once anyone has voted (title,
+  // content and deadline stay editable); a multi-store vote's questions can
+  // only be changed by an admin, since they're rebuilt on every store's copy.
+  const voteStructureLocked = isVote && !isNew && (voteHasVotes || (voteScope === 'multi' && !isAdmin))
   // Only options with text count; a question needs at least 2 of them.
   const cleanVoteQuestions = voteQuestions
     .map((q) => ({ ...q, options: q.options.filter((o) => o.label.trim()) }))
@@ -214,10 +226,11 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
           setMergeComments(!!data.merge_comments_into_content)
           setAnnouncementType(data.announcement_type ?? 'normal')
           setVoteDeadline(toLocalInput(data.vote_deadline))
+          setVoteScope(data.vote_scope ?? 'store')
           setVoteSavedDeadline(data.vote_deadline ?? null)
           setSiblings([])
           setApplyToIds([])
-          if (data.broadcast_group_id && isAdmin && data.announcement_type !== 'vote') {
+          if (data.broadcast_group_id && isAdmin && (data.announcement_type !== 'vote' || data.vote_scope === 'multi')) {
             supabase
               .from('announcements')
               .select('id, store_id')
@@ -237,6 +250,7 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
           if (data.announcement_type === 'vote') {
             supabase.rpc('get_vote_results', { p_announcement_id: announcementId }).then(({ data: rows }) => {
               if (!rows?.length) return
+              setVoteHasVotes(rows.some((r) => Number(r.vote_count) > 0))
               const map = new Map()
               for (const r of rows) {
                 if (!map.has(r.question_id)) map.set(r.question_id, { id: r.question_id, title: r.question_title, max: r.question_max, options: [] })
@@ -371,9 +385,13 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
   async function save() {
     setSaving(true)
     try {
+      // Only a brand-new vote going to 2+ stores can be a multiple-stores vote.
+      const multiScope = isVote && isNew && canBroadcast && selectedStoreIds.length > 1 && voteScope === 'multi'
+      const createdIds = []
       const voteFields = isVote
         ? {
             announcement_type: 'vote',
+            vote_scope: multiScope ? 'multi' : 'store',
             vote_deadline: voteDeadline ? new Date(voteDeadline).toISOString() : null,
             vote_max_choices: 1, // legacy column; each question has its own max now
           }
@@ -419,8 +437,9 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
             .select()
             .single()
           if (error) throw error
-          if (isVote) {
-            // Each store's copy gets its own independent options + tally.
+          createdIds.push(data.id)
+          if (isVote && !multiScope) {
+            // Individual store vote: each store's copy gets its own independent options + tally.
             const { error: optError } = await supabase.rpc('set_vote_questions', {
               p_announcement_id: data.id,
               p_questions: cleanVoteQuestions.map((q) => ({
@@ -447,6 +466,20 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
           )
           if (readError) console.error('Failed to mark announcement as read:', readError)
         }
+        if (multiScope) {
+          // Multiple-stores vote: all copies exist now — build the questions
+          // once and give every copy the same linked options, so their votes
+          // are counted together (migration 0172).
+          const { error: multiError } = await supabase.rpc('set_vote_questions_multi', {
+            p_announcement_id: createdIds[0],
+            p_questions: cleanVoteQuestions.map((q) => ({
+              title: q.title.trim(),
+              max: Number(q.max) || 1,
+              options: q.options.map((o) => ({ label: o.label.trim() })),
+            })),
+          })
+          if (multiError) throw multiError
+        }
       } else {
         const { error } = await supabase
           .from('announcements')
@@ -469,16 +502,18 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
           .eq('id', announcementId)
         if (error) throw error
         if (isVote) {
-          const { error: optError } = await supabase.rpc('set_vote_questions', {
-            p_announcement_id: announcementId,
-            p_questions: cleanVoteQuestions.map((q) => ({
-              id: q.id,
-              title: q.title.trim(),
-              max: Number(q.max) || 1,
-              options: q.options.map((o) => ({ id: o.id, label: o.label.trim() })),
-            })),
-          })
-          if (optError) throw optError
+          if (!voteStructureLocked) {
+            const { error: optError } = await supabase.rpc(voteScope === 'multi' ? 'set_vote_questions_multi' : 'set_vote_questions', {
+              p_announcement_id: announcementId,
+              p_questions: cleanVoteQuestions.map((q) => ({
+                id: q.id,
+                title: q.title.trim(),
+                max: Number(q.max) || 1,
+                options: q.options.map((o) => ({ id: o.id, label: o.label.trim() })),
+              })),
+            })
+            if (optError) throw optError
+          }
           setVoteSavedDeadline(voteFields.vote_deadline)
           setVoteRefresh((n) => n + 1)
         }
@@ -500,7 +535,7 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
         // of this broadcast. Not offered for vote notices (each store's
         // copy has its own question/option ids). Each store's copy still
         // gets its own history entry and read receipt for the editor.
-        const siblingIds = isAdmin && !isVote ? applyToIds.filter((id) => siblings.some((s) => s.id === id)) : []
+        const siblingIds = isAdmin && (!isVote || voteScope === 'multi') ? applyToIds.filter((id) => siblings.some((s) => s.id === id)) : []
         if (siblingIds.length) {
           const { error: sibUpdateError } = await supabase
             .from('announcements')
@@ -512,6 +547,7 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
               merge_comments_into_content: mergeComments,
               updated_by: profile.id,
               updated_by_name: actorName,
+              ...(isVote ? { vote_deadline: voteFields.vote_deadline } : {}),
             })
             .in('id', siblingIds)
           if (sibUpdateError) throw sibUpdateError
@@ -829,6 +865,27 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
           />
           {isVote && (
             <div className="space-y-3 rounded-lg border border-gray-200 p-3">
+              {voteStructureLocked ? (
+                <div className="space-y-2">
+                  {voteQuestions.map((q, qi) => (
+                    <div key={qi} className="rounded-lg bg-gray-50 p-3 text-sm">
+                      <div className="font-medium text-gray-800">{q.title || `Question ${qi + 1}`}</div>
+                      <ul className="ml-4 list-disc text-gray-600">
+                        {q.options.map((o, oi) => (
+                          <li key={oi}>{o.label}</li>
+                        ))}
+                      </ul>
+                      <div className="text-xs text-gray-400">Choose up to {q.max}</div>
+                    </div>
+                  ))}
+                  <p className="text-xs text-gray-500">
+                    {voteHasVotes
+                      ? 'Voting has started — questions and options can no longer be changed. You can still edit the title, content and deadline.'
+                      : 'Only an admin can change the questions of a multiple-stores vote.'}
+                  </p>
+                </div>
+              ) : (
+              <>
               {voteQuestions.map((q, qi) => (
                 <div key={qi} className="space-y-2 rounded-lg bg-gray-50 p-3">
                   <div className="flex gap-2">
@@ -897,7 +954,9 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
                 + Add another question
               </button>
               {!isNew && (
-                <p className="text-xs text-gray-400">Removing an option or question also deletes the votes it received.</p>
+                <p className="text-xs text-gray-400">Questions and options can no longer be changed once anyone has voted.</p>
+              )}
+              </>
               )}
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-gray-500">Deadline (optional, applies to all questions)</span>
@@ -920,10 +979,11 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
               Merge comments into content (admin only)
             </label>
           )}
-          {!isNew && isAdmin && !isVote && siblings.length > 0 && (
+          {!isNew && isAdmin && (!isVote || voteScope === 'multi') && siblings.length > 0 && (
             <div>
               <span className="mb-1 block text-xs font-medium text-gray-500">
                 This notice was published to several stores — apply this edit to (checked stores also get these changes)
+                {isVote && ' · title, content and deadline only; the questions are always shared across all stores'}
               </span>
               <div className="flex flex-wrap gap-3 rounded-lg border border-gray-200 p-2">
                 {siblings.map((s) => (
@@ -947,6 +1007,27 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
                     {s.name}
                   </label>
                 ))}
+              </div>
+            </div>
+          )}
+          {isNew && isVote && canBroadcast && selectedStoreIds.length > 1 && (
+            <div>
+              <span className="mb-1 block text-xs font-medium text-gray-500">Vote results</span>
+              <div className="space-y-1.5 rounded-lg border border-gray-200 p-2 text-sm text-gray-700">
+                <label className="flex items-start gap-2">
+                  <input type="radio" name="voteScope" checked={voteScope === 'store'} onChange={() => setVoteScope('store')} />
+                  <span>
+                    <span className="font-medium">Individual store vote</span> — each store has its own vote and only sees its
+                    own results.
+                  </span>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input type="radio" name="voteScope" checked={voteScope === 'multi'} onChange={() => setVoteScope('multi')} />
+                  <span>
+                    <span className="font-medium">Multiple stores vote</span> — one vote across the selected stores; everyone
+                    sees the combined results, and someone who works at two of these stores votes only once.
+                  </span>
+                </label>
               </div>
             </div>
           )}
@@ -1003,6 +1084,7 @@ export default function AnnouncementDetailModal({ announcementId, storeId, onClo
               key={`${announcementId}-${voteRefresh}`}
               announcementId={announcementId}
               deadline={voteSavedDeadline}
+              scope={voteScope}
             />
           )}
 

@@ -7,7 +7,7 @@ import Button from '../../../components/ui/Button'
 // are fetched once when the notice is opened (and again after submitting) —
 // no background polling. Deadline + max are enforced server-side by
 // cast_vote() (migration 0167).
-export default function VotePanel({ announcementId, deadline }) {
+export default function VotePanel({ announcementId, deadline, scope = 'store' }) {
   const [questions, setQuestions] = useState([])
   const [picked, setPicked] = useState([])
   const [dirty, setDirty] = useState(false)
@@ -75,6 +75,7 @@ export default function VotePanel({ announcementId, deadline }) {
     <div className="space-y-3 rounded-lg border border-brand-100 bg-brand-50/50 p-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
         <span className="font-semibold uppercase text-gray-400">Vote</span>
+        {scope === 'multi' && <span>Combined results from all participating stores</span>}
         {deadline && (
           <span className={closed ? 'font-medium text-red-600' : ''}>
             {closed ? 'Closed' : 'Closes'} {new Date(deadline).toLocaleString()}
