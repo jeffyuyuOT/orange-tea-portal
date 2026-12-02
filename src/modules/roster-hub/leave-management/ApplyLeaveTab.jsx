@@ -6,6 +6,9 @@ import Modal from '../../../components/ui/Modal'
 import { EmptyState } from '../../../components/ui/LoadingSpinner'
 import { findBlockedDate } from '../../../lib/leaveLimits'
 import { brisbaneLocalToIso } from '../../../lib/brisbaneTime'
+import { useCanViewManagerLeave, loadManagerLeave, groupManagerLeave } from '../../../lib/managerLeave'
+import { rosterDisplayName } from '../../../lib/excelRoster'
+import { leaveTooltipLabel } from './leaveDates'
 import LeaveDateRangeFields from './LeaveDateRangeFields'
 import {
   isApprovalExempt,
@@ -60,6 +63,11 @@ export default function ApplyLeaveTab() {
   // Jeff, 2026-11-22: "also apply to shops應該要可以勾選要apply to哪些店" — which of
   // the other shops are ticked in the popup (ids). Defaults to all of them.
   const [pickedStoreIds, setPickedStoreIds] = useState([])
+  // Jeff, 2026-12-03: a manager who can see Manager's Leave is warned (but can still confirm) when another
+  // shop's manager is already on leave in the picked dates.
+  const canViewManagerLeave = useCanViewManagerLeave()
+  const [managerClash, setManagerClash] = useState([])
+  const [askManagerClash, setAskManagerClash] = useState(false)
 
   useEffect(() => {
     if (!profile?.id) return
@@ -142,7 +150,7 @@ export default function ApplyLeaveTab() {
     return findBlockedDate(startAt, endAt, d ?? null, p ?? [], others ?? [])
   }
 
-  function submit() {
+  async function submit() {
     if (rangeInvalid) {
       setMessage('Error: End date/time can’t be before the start.')
       return
@@ -154,6 +162,21 @@ export default function ApplyLeaveTab() {
       )
       return
     }
+    // Another shop's manager already off in these dates -> warn first; "Continue anyway" carries on.
+    if (canViewManagerLeave) {
+      const rows = await loadManagerLeave(brisbaneLocalToIso(startAt), brisbaneLocalToIso(endAt))
+      const clash = groupManagerLeave(rows.filter((r) => r.profile_id !== profile.id))
+      if (clash.length) {
+        setManagerClash(clash)
+        setAskManagerClash(true)
+        return
+      }
+    }
+    continueSubmit()
+  }
+
+  function continueSubmit() {
+    setAskManagerClash(false)
     // Works at another shop too -> ask first (see otherStores above).
     if (otherStoresExcludingCurrent.length) {
       setPickedStoreIds(otherStoresExcludingCurrent.map((s) => s.id))
@@ -313,6 +336,32 @@ export default function ApplyLeaveTab() {
         {submitting ? 'Submitting…' : 'Confirm & Register Leave'}
       </Button>
       {message && <p className="text-sm text-brand-600">{message}</p>}
+
+      <Modal
+        open={askManagerClash}
+        onClose={() => setAskManagerClash(false)}
+        title="Another manager is on leave"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setAskManagerClash(false)}>
+              Back
+            </Button>
+            <Button onClick={continueSubmit}>Continue anyway</Button>
+          </>
+        }
+      >
+        <p className="mb-3 text-sm text-gray-600">
+          These managers from other shops are already on leave during the dates you picked. You can still go ahead with
+          your leave.
+        </p>
+        <ul className="space-y-1.5 rounded-lg border border-gray-200 p-3 text-sm text-gray-700">
+          {managerClash.map((l) => (
+            <li key={`${l.profile_id}|${l.start_at}|${l.end_at}`}>
+              <span className="font-medium">{rosterDisplayName(l)}</span> ({l.storeNames.join(', ')}): {leaveTooltipLabel(l)}
+            </li>
+          ))}
+        </ul>
+      </Modal>
 
       <Modal
         open={askStores}

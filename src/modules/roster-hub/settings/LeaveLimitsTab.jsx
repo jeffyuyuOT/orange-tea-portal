@@ -11,6 +11,7 @@ import { EmptyState } from '../../../components/ui/LoadingSpinner'
 // tab only edits the settings themselves.
 export default function LeaveLimitsTab() {
   const { profile, currentStoreId } = useAuth()
+  const isAdminUser = profile?.role === 'admin' || profile?.role === 'developer'
   const [defaults, setDefaults] = useState({ weekday_max: '', weekend_max: '', notify_approver_on_leave: false })
   const [savingDefaults, setSavingDefaults] = useState(false)
   const [periods, setPeriods] = useState([])
@@ -204,6 +205,106 @@ export default function LeaveLimitsTab() {
           {savingDefaults ? 'Saving…' : 'Save'}
         </Button>
       </div>
+
+      {isAdminUser && <ManagerLeaveStoresSection />}
+    </div>
+  )
+}
+
+// Jeff, 2026-12-03: "leave setting裡最下面新增一個區塊是admin才看的到的，是設置可以看到manager's leave的店".
+// Shops on this list are the ones whose managers get the Leave > Manager's Leave tab (and whose managers'
+// leave shows up there). Admin / developer see the tab regardless. Not per-store: it lists shops, so it
+// ignores the shop switcher.
+function ManagerLeaveStoresSection() {
+  const { profile } = useAuth()
+  const [stores, setStores] = useState([])
+  const [listed, setListed] = useState([]) // store ids on the list
+  const [pick, setPick] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function load() {
+    const [{ data: st }, { data: ml }] = await Promise.all([
+      supabase.from('stores').select('id, name, is_active').order('name'),
+      supabase.from('manager_leave_stores').select('store_id'),
+    ])
+    setStores((st ?? []).filter((s) => s.is_active !== false))
+    setListed((ml ?? []).map((r) => r.store_id))
+  }
+
+  useEffect(() => {
+    load()
+  }, [])
+
+  const listedStores = listed.map((id) => stores.find((s) => s.id === id)).filter(Boolean)
+  const addable = stores.filter((s) => !listed.includes(s.id))
+
+  async function add() {
+    if (!pick) return
+    setBusy(true)
+    setError('')
+    const { error: err } = await supabase.from('manager_leave_stores').insert({ store_id: pick, added_by: profile.id })
+    setBusy(false)
+    if (err) {
+      setError(err.message)
+      return
+    }
+    setListed((prev) => [...prev, pick])
+    setPick('')
+  }
+
+  async function remove(id) {
+    setBusy(true)
+    setError('')
+    const { error: err } = await supabase.from('manager_leave_stores').delete().eq('store_id', id)
+    setBusy(false)
+    if (err) {
+      setError(err.message)
+      return
+    }
+    setListed((prev) => prev.filter((x) => x !== id))
+  }
+
+  return (
+    <div className="mt-6 rounded-xl border border-brand-100 bg-white p-4">
+      <h3 className="mb-1 text-sm font-semibold text-brand-700">Manager's Leave — participating shops</h3>
+      <p className="mb-3 text-xs text-gray-500">
+        Managers of the shops below get the “Manager's Leave” tab in Leave Management, where they see the leave of the
+        managers at these shops, and are warned when another manager is already on leave as they apply. Admin always sees
+        every shop's manager leave.
+      </p>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <select className="input !w-56" value={pick} onChange={(e) => setPick(e.target.value)}>
+          <option value="">Select a shop…</option>
+          {addable.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <Button variant="secondary" onClick={add} disabled={!pick || busy}>
+          Add
+        </Button>
+      </div>
+      {error && <p className="mb-2 text-xs text-red-600">{error}</p>}
+      {!listedStores.length ? (
+        <EmptyState label="No shops added yet." />
+      ) : (
+        <div className="divide-y divide-brand-100 rounded-lg border border-brand-100">
+          {listedStores.map((s) => (
+            <div key={s.id} className="flex items-center justify-between px-3 py-2 text-sm text-gray-700">
+              <span>{s.name}</span>
+              <button
+                onClick={() => remove(s.id)}
+                disabled={busy}
+                className="text-xs font-medium text-red-500 hover:underline disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

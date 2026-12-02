@@ -5,7 +5,7 @@ import LoadingSpinner, { EmptyState } from '../../../components/ui/LoadingSpinne
 import { rosterDisplayName } from '../../../lib/excelRoster'
 import { leaveDisplayDates, leaveTooltipLabel } from './leaveDates'
 
-const MONTH_NAMES = [
+export const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
 ]
@@ -177,7 +177,7 @@ export default function LeaveScheduleTab() {
 // segment shows the exact (unclipped) date range via the browser's native
 // tooltip (the `title` attribute on the bar) — just the one popup, no
 // second custom-styled box under it.
-function MonthTimelineView({ rows, year, month, daysInMonth }) {
+export function MonthTimelineView({ rows, year, month, daysInMonth }) {
   const dayWidth = 28 // px per day, so a full month stays readable and horizontally scrollable on narrow screens
   const nameColWidth = 140 // matches the name column's rendered width closely enough to size the scroll area
 
@@ -279,7 +279,7 @@ function LeaveBar({ entry, name, year, month, daysInMonth }) {
 // A phone has no hover, so a tap can't rely on the native `title` tooltip
 // the desktop view uses — tapping a bar instead shows the same name/date
 // (time)/reason details in a small panel below the grid.
-function MonthTimelineViewMobile({ rows, year, month, daysInMonth }) {
+export function MonthTimelineViewMobile({ rows, year, month, daysInMonth }) {
   const dayHeight = 18 // px per day
   const colWidth = 72 // px per employee column
   const rulerWidth = 24 // px for the day-of-month numbers down the left
@@ -348,7 +348,7 @@ function MonthTimelineViewMobile({ rows, year, month, daysInMonth }) {
                     month={month}
                     daysInMonth={daysInMonth}
                     active={activeEntry?.id === entry.id}
-                    onTap={() => setActiveEntry((cur) => (cur?.id === entry.id ? null : { ...entry, name }))}
+                    onTap={() => setActiveEntry((cur) => (cur?.id === entry.id ? null : { ...entry, name: row.name }))}
                   />
                 ))}
               </div>
