@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getLastEvent, isOpenShift, parseAndValidateQrPayload, submitClockEvent } from './attendance'
+import { correctedNow, getLastEvent, isOpenShift, parseAndValidateQrPayload, submitClockEvent } from './attendance'
 
 // Jeff, 2026-10-01: "手機版的scan to check in按鈕能再做一個快捷鍵在選擇分店跟
 // 姓名的中間嗎" — the scan-to-clock-in/out flow used to live entirely inside
@@ -59,6 +59,9 @@ export function useClockInOut(profileId, accessibleStores) {
   async function handleScan(raw) {
     if (handledRef.current) return
     handledRef.current = true
+    // Jeff, 2026-12-05: remember WHEN the code was scanned — if the phone gets suspended before
+    // the punch request goes out, the punch is still recorded at this time (see submitClockEvent).
+    const scan = { atIso: correctedNow().toISOString(), deviceMs: Date.now() }
     setShowScanner(false)
 
     const parsed = parseAndValidateQrPayload(raw)
@@ -71,7 +74,21 @@ export function useClockInOut(profileId, accessibleStores) {
       return
     }
 
-    const { error, eventType, missedPrevious, tooSoon, waitSeconds, lastType } = await submitClockEvent(profileId, parsed.storeId)
+    // If recording takes more than a few seconds, say so — otherwise the person assumes the
+    // punch worked and locks their phone (Sharon, 2026-12-05). Replaced by the real result below.
+    const slowTimer = setTimeout(() => {
+      setFeedback({
+        type: 'pending',
+        text: 'Still recording your clock in/out — please keep this screen open until it says Recorded.',
+      })
+    }, 8000)
+    let result
+    try {
+      result = await submitClockEvent(profileId, parsed.storeId, scan)
+    } finally {
+      clearTimeout(slowTimer)
+    }
+    const { data, error, eventType, missedPrevious, tooSoon, waitSeconds, lastType } = result
     if (tooSoon) {
       // Jeff, 2026-11-21: 30-second gap between a clock-in and the next clock-out (and vice
       // versa) — nothing was recorded; tell them how long to wait.
@@ -93,7 +110,7 @@ export function useClockInOut(profileId, accessibleStores) {
       // re-parse `text` back apart.
       kind: eventType === 'clock_in' ? 'in' : 'out',
       text:
-        `${eventType === 'clock_in' ? 'Clocked in' : 'Clocked out'} at ${parsed.storeName || 'store'} — ${new Date().toLocaleTimeString()}.` +
+        `${eventType === 'clock_in' ? 'Clocked in' : 'Clocked out'} at ${parsed.storeName || 'store'} — ${new Date(data?.occurred_at ?? Date.now()).toLocaleTimeString()}.` +
         (missedPrevious ? ' Your previous shift had no clock-out, so it is marked as a missed clock-out.' : ''),
     })
     refreshStatus()

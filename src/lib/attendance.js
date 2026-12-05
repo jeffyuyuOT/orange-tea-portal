@@ -70,7 +70,7 @@ refreshServerClockOffset()
 // RotatingQrDisplay's draw() on a plain setInterval, not awaited) — uses
 // whatever offset is already cached and fires a background refresh if it's
 // gone stale, rather than blocking the current draw on a network round trip.
-function correctedNow() {
+export function correctedNow() {
   if (Date.now() - serverClockOffsetFetchedAt > SERVER_CLOCK_REFRESH_MS) refreshServerClockOffset()
   return new Date(Date.now() + serverClockOffsetMs)
 }
@@ -186,12 +186,27 @@ export const MIN_PUNCH_GAP_MS = 30 * 1000
 // to the database's own now() default rather than trusting the QR's ts or
 // the phone's clock for the record itself — the QR's ts is only ever used
 // for the freshness check above.
-export async function submitClockEvent(profileId, storeId) {
+//
+// Jeff, 2026-12-05: Sharon scanned at 10:58 but the clock-in was stored as 12:29 — the phone
+// was locked/backgrounded right after the scan, the network request sat suspended until she
+// reopened it, and `occurred_at` (a database default) stamped the moment the request finally
+// arrived. `scan` = { atIso, deviceMs } captured the instant the QR was decoded (see
+// useClockInOut.handleScan): when the request only goes out noticeably later than the scan, the
+// scan time is sent as `occurred_at` instead. Normal, prompt scans still use the database's own
+// clock, exactly as before. Capped at MAX_SCAN_DELAY_MS so a request that somehow hangs for days
+// can't backdate a punch.
+export const STALLED_SCAN_MS = 5 * 1000
+export const MAX_SCAN_DELAY_MS = 6 * 60 * 60 * 1000
+
+export async function submitClockEvent(profileId, storeId, scan) {
   const { eventType, missedPrevious, last } = await getNextEventType(profileId)
+  const delayMs = scan?.deviceMs ? Date.now() - scan.deviceMs : 0
+  const backdate = scan?.atIso && delayMs > STALLED_SCAN_MS && delayMs <= MAX_SCAN_DELAY_MS ? scan.atIso : null
+  const punchMs = backdate ? new Date(backdate).getTime() : Date.now()
   if (last?.occurred_at) {
     // Only a positive, under-30s gap blocks: a negative gap (phone clock vs database clock
     // skew, or a manager-entered future time) must never lock someone out of punching.
-    const sinceLastMs = Date.now() - new Date(last.occurred_at).getTime()
+    const sinceLastMs = punchMs - new Date(last.occurred_at).getTime()
     if (sinceLastMs >= 0 && sinceLastMs < MIN_PUNCH_GAP_MS) {
       return {
         data: null,
@@ -204,11 +219,9 @@ export async function submitClockEvent(profileId, storeId) {
       }
     }
   }
-  const { data, error } = await supabase
-    .from('attendance_events')
-    .insert({ profile_id: profileId, store_id: storeId, event_type: eventType })
-    .select()
-    .single()
+  const row = { profile_id: profileId, store_id: storeId, event_type: eventType }
+  if (backdate) row.occurred_at = backdate
+  const { data, error } = await supabase.from('attendance_events').insert(row).select().single()
   return { data, error, eventType, missedPrevious }
 }
 

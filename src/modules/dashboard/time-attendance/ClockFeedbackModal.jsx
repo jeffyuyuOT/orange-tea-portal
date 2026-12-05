@@ -19,6 +19,8 @@ import Button from '../../../components/ui/Button'
 // trying again too, not just a successful clock in/out).
 export default function ClockFeedbackModal({ feedback, onClose }) {
   const isSuccess = feedback.type === 'success'
+  // Jeff, 2026-12-05: shown when recording is taking a while (see useClockInOut's slow timer).
+  const isPending = feedback.type === 'pending'
   // Jeff, 2026-10-07: "log in視窗的字和勾勾用綠色，log out視窗的字和勾勾用紅色"
   // — green for a successful clock-IN, red for a successful clock-OUT
   // (feedback.kind, set alongside `type` in useClockInOut.js's handleScan).
@@ -29,7 +31,7 @@ export default function ClockFeedbackModal({ feedback, onClose }) {
       open
       onClose={onClose}
       dismissable={false}
-      title={isSuccess ? 'Recorded' : 'Not recorded'}
+      title={isSuccess ? 'Recorded' : isPending ? 'Recording…' : 'Not recorded'}
       footer={
         <Button onClick={onClose} className="!w-full !py-3 !text-base">
           OK
@@ -56,6 +58,13 @@ export default function ClockFeedbackModal({ feedback, onClose }) {
             {isClockIn ? 'Clock In' : 'Clock Out'}
           </p>
           <p className="text-lg text-gray-600">{feedback.text}</p>
+        </div>
+      ) : isPending ? (
+        <div className="flex flex-col items-center gap-3 py-5 text-center">
+          <span className="text-6xl leading-none" aria-hidden>
+            ⏳
+          </span>
+          <p className="text-2xl font-semibold text-amber-600">{feedback.text}</p>
         </div>
       ) : (
         <div className="flex flex-col items-center gap-3 py-5 text-center">
