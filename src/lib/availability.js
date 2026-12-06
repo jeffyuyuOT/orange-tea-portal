@@ -349,17 +349,20 @@ export function editDayToRowShape(d) {
 // one week, returned as { 'yyyy-MM-dd': { dayRow, windows } } with every
 // one of the 7 days present (dayRow is null for a day with no saved row —
 // the default-available case) — the shape every function above expects.
-export async function loadWeekAvailability(profileId, weekStartStr) {
+//
+// Jeff, 2026-12-06: availability is per store (migration 0175) — `storeId` picks whose copy.
+export async function loadWeekAvailability(profileId, weekStartStr, storeId) {
   const dates = weekDatesFrom(weekStartStr)
   const byDate = {}
   dates.forEach((d) => {
     byDate[d] = { dayRow: null, windows: [] }
   })
-  if (!profileId) return byDate
+  if (!profileId || !storeId) return byDate
   const { data: dayRows } = await supabase
     .from('availability_days')
     .select('*')
     .eq('profile_id', profileId)
+    .eq('store_id', storeId)
     .eq('week_start_date', weekStartStr)
   const dayIds = (dayRows ?? []).map((d) => d.id)
   const { data: windowRows } = dayIds.length
@@ -378,7 +381,7 @@ export async function loadWeekAvailability(profileId, weekStartStr) {
 // Loads availability for several profiles at once, for one week — the
 // "View Staff's Availability" modal's batch fetch, one round trip for the
 // whole store instead of one per person. Returns { profileId: { 'yyyy-MM-dd': {dayRow, windows} } }.
-export async function loadWeekAvailabilityForProfiles(profileIds, weekStartStr) {
+export async function loadWeekAvailabilityForProfiles(profileIds, weekStartStr, storeId) {
   const dates = weekDatesFrom(weekStartStr)
   const result = {}
   profileIds.forEach((id) => {
@@ -387,11 +390,12 @@ export async function loadWeekAvailabilityForProfiles(profileIds, weekStartStr) 
       result[id][d] = { dayRow: null, windows: [] }
     })
   })
-  if (!profileIds.length) return result
+  if (!profileIds.length || !storeId) return result
   const { data: dayRows } = await supabase
     .from('availability_days')
     .select('*')
     .in('profile_id', profileIds)
+    .eq('store_id', storeId)
     .eq('week_start_date', weekStartStr)
   const dayIds = (dayRows ?? []).map((d) => d.id)
   const { data: windowRows } = dayIds.length
@@ -418,11 +422,13 @@ export async function loadWeekAvailabilityForProfiles(profileIds, weekStartStr) 
 // `byDate` is the same shape loadWeekAvailability returns, but with each
 // day's `dayRow` replaced by the in-progress edit shape
 // `{ mode, boundaryTime, windows: [{start,end}] }` instead of a real row.
-export async function saveWeekAvailability(profileId, weekStartStr, byDate) {
+export async function saveWeekAvailability(profileId, weekStartStr, byDate, storeId) {
+  if (!storeId) return { error: new Error('No store selected') }
   const { data: existing } = await supabase
     .from('availability_days')
     .select('id')
     .eq('profile_id', profileId)
+    .eq('store_id', storeId)
     .eq('week_start_date', weekStartStr)
   const existingIds = (existing ?? []).map((r) => r.id)
   if (existingIds.length) {
@@ -436,6 +442,7 @@ export async function saveWeekAvailability(profileId, weekStartStr, byDate) {
     .filter(([, d]) => d.mode !== 'all_available')
     .map(([entryDate, d]) => ({
       profile_id: profileId,
+      store_id: storeId,
       week_start_date: weekStartStr,
       entry_date: entryDate,
       mode: d.mode,
@@ -473,21 +480,27 @@ export async function saveWeekAvailability(profileId, weekStartStr, byDate) {
 // rewritten copy_locked_availability_patterns) propagate a lock forward
 // with a plain `insert ... on conflict do nothing` rather than needing an
 // update statement.
-export async function loadWeekLocks(profileId, weekStartStrs) {
-  if (!profileId || !weekStartStrs?.length) return new Set()
+export async function loadWeekLocks(profileId, weekStartStrs, storeId) {
+  if (!profileId || !storeId || !weekStartStrs?.length) return new Set()
   const { data } = await supabase
     .from('availability_week_locks')
     .select('week_start_date')
     .eq('profile_id', profileId)
+    .eq('store_id', storeId)
     .in('week_start_date', weekStartStrs)
   return new Set((data ?? []).map((r) => r.week_start_date))
 }
 
-export async function setWeekLock(profileId, weekStartStr, locked) {
+export async function setWeekLock(profileId, weekStartStr, locked, storeId) {
   if (locked) {
-    return supabase.from('availability_week_locks').upsert({ profile_id: profileId, week_start_date: weekStartStr })
+    return supabase.from('availability_week_locks').upsert({ profile_id: profileId, store_id: storeId, week_start_date: weekStartStr })
   }
-  return supabase.from('availability_week_locks').delete().eq('profile_id', profileId).eq('week_start_date', weekStartStr)
+  return supabase
+    .from('availability_week_locks')
+    .delete()
+    .eq('profile_id', profileId)
+    .eq('store_id', storeId)
+    .eq('week_start_date', weekStartStr)
 }
 
 // Jeff, 2026-10-29: "如果下禮拜是沒資料的情況下，勾取lock time pattern會抓取
@@ -501,12 +514,13 @@ export async function setWeekLock(profileId, weekStartStr, locked) {
 // that was locked once but has since been unlocked (its row is gone, so
 // it's no longer a candidate). Returns null if this profile has never
 // locked any earlier week.
-export async function findMostRecentLockedWeek(profileId, beforeWeekStartStr) {
-  if (!profileId) return null
+export async function findMostRecentLockedWeek(profileId, beforeWeekStartStr, storeId) {
+  if (!profileId || !storeId) return null
   const { data } = await supabase
     .from('availability_week_locks')
     .select('week_start_date')
     .eq('profile_id', profileId)
+    .eq('store_id', storeId)
     .lt('week_start_date', beforeWeekStartStr)
     .order('week_start_date', { ascending: false })
     .limit(1)

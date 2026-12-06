@@ -152,6 +152,7 @@ export async function createChangeRequest({ profile, storeId, approverId, kind, 
       .from('schedule_change_requests')
       .update({ status: 'cancelled' })
       .eq('profile_id', profile.id)
+      .eq('store_id', storeId)
       .eq('kind', 'availability')
       .eq('week_start_date', weekStart)
       .eq('status', 'pending')
@@ -191,12 +192,13 @@ export async function createChangeRequest({ profile, storeId, approverId, kind, 
   return { error: null }
 }
 
-export async function loadPendingAvailability(profileId, weekStart) {
-  if (!profileId) return null
+export async function loadPendingAvailability(profileId, weekStart, storeId) {
+  if (!profileId || !storeId) return null
   const { data } = await supabase
     .from('schedule_change_requests')
     .select('*')
     .eq('profile_id', profileId)
+    .eq('store_id', storeId)
     .eq('kind', 'availability')
     .eq('week_start_date', weekStart)
     .eq('status', 'pending')

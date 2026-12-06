@@ -420,7 +420,7 @@ export default function ManageRosterPage() {
     const weekStartDate = parseISO(weekStart)
     const weekEndExclusive = addDays(weekStartDate, 7)
     Promise.all([
-      loadWeekAvailabilityForProfiles(profileIds, weekStart),
+      loadWeekAvailabilityForProfiles(profileIds, weekStart, currentStoreId),
       supabase
         .from('leave_requests')
         .select('*')

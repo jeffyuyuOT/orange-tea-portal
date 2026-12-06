@@ -39,7 +39,10 @@ import {
 // own Copy-last-week, own Save) rather than one shared form, since a save on
 // one week has no bearing on the other.
 export default function MyAvailabilityPage() {
-  const { profile, currentStoreId } = useAuth()
+  const { profile, currentStoreId, accessibleStores } = useAuth()
+  // Jeff, 2026-12-06: availability is per store — everything on this page applies to the store
+  // currently selected at the top of the app.
+  const currentStoreName = (accessibleStores ?? []).find((st) => st.id === currentStoreId)?.name ?? ''
   const thisWeekStr = thisWeekStart()
   // Jeff, 2026-11-27: always-visible explanation of when staff can no longer change availability
   // themselves (cut-off passed / roster submitted -> needs manager approval).
@@ -83,26 +86,33 @@ export default function MyAvailabilityPage() {
 
   useEffect(() => {
     let cancelled = false
-    if (!profile?.id) return
-    loadWeekLocks(profile.id, [thisWeekStr, nextWeekStr]).then((lockedWeeks) => {
+    if (!profile?.id || !currentStoreId) return
+    setLocks(null)
+    loadWeekLocks(profile.id, [thisWeekStr, nextWeekStr], currentStoreId).then((lockedWeeks) => {
       if (cancelled) return
       setLocks({ thisWeek: lockedWeeks.has(thisWeekStr), nextWeek: lockedWeeks.has(nextWeekStr) })
     })
     return () => {
       cancelled = true
     }
-  }, [profile?.id, thisWeekStr, nextWeekStr])
+  }, [profile?.id, thisWeekStr, nextWeekStr, currentStoreId])
 
   async function toggleWeekLocked(weekStartStr, key, next) {
     setLocks((prev) => ({ ...prev, [key]: next }))
     setSavingLock(true)
-    await setWeekLock(profile.id, weekStartStr, next)
+    await setWeekLock(profile.id, weekStartStr, next, currentStoreId)
     setSavingLock(false)
   }
 
   return (
     <div>
       <h1 className="mb-1 text-xl font-semibold text-gray-900">My Availability</h1>
+      {currentStoreName && (
+        <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
+          You are setting your availability for <b>{currentStoreName}</b> only. If you work at another shop, switch to
+          it (store selector at the top of the app) and set that shop's availability there — each shop keeps its own.
+        </div>
+      )}
       <p className="mb-4 text-sm text-gray-500">
         Let your manager know which hours you're available to work each day. Leave a day untouched and it stays
         "All day — Available" — you only need to change the days that are actually different.
@@ -224,10 +234,11 @@ function AvailabilityWeekSection({
     let cancelled = false
     if (!profileId || !currentStoreId) return
     ;(async () => {
-      const storeIds = Array.from(new Set([currentStoreId, ...(accessibleStores ?? []).map((s) => s.id)]))
+      // Availability is per store (migration 0175): only THIS store's submitted roster / cut-off count.
+      const storeIds = [currentStoreId]
       const cutoff = await loadStoreCutoff(currentStoreId)
       const lk = await getAvailabilityWeekLock({ profile, storeIds, cutoff, weekStart })
-      const pend = await loadPendingAvailability(profileId, weekStart)
+      const pend = await loadPendingAvailability(profileId, weekStart, currentStoreId)
       if (cancelled) return
       setLock({ ...lk, cutoff })
       setPending(pend)
@@ -242,8 +253,8 @@ function AvailabilityWeekSection({
     let cancelled = false
     setEditState(null)
     setMessage('')
-    if (!profileId) return
-    Promise.all([loadWeekAvailability(profileId, weekStart), loadPendingAvailability(profileId, weekStart)]).then(([byDate, pend]) => {
+    if (!profileId || !currentStoreId) return
+    Promise.all([loadWeekAvailability(profileId, weekStart, currentStoreId), loadPendingAvailability(profileId, weekStart, currentStoreId)]).then(([byDate, pend]) => {
       if (cancelled) return
       const next = {}
       dates.forEach((d) => {
@@ -270,7 +281,7 @@ function AvailabilityWeekSection({
     // Next Week, a bump of refreshToken right after This Week's sync writes new rows for this
     // same week) should re-trigger the fetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profileId, weekStart, refreshToken, reloadTick])
+  }, [profileId, weekStart, refreshToken, reloadTick, currentStoreId])
 
   function updateDay(dateStr, patch) {
     setEditState((prev) => ({ ...prev, [dateStr]: { ...prev[dateStr], ...patch } }))
@@ -285,7 +296,7 @@ function AvailabilityWeekSection({
   async function copyLastWeek() {
     const priorWeekStart = format(addDays(parseISO(weekStart), -7), 'yyyy-MM-dd')
     const priorDates = weekDatesFrom(priorWeekStart)
-    const byDate = await loadWeekAvailability(profileId, priorWeekStart)
+    const byDate = await loadWeekAvailability(profileId, priorWeekStart, currentStoreId)
     const next = {}
     dates.forEach((d, i) => {
       next[d] = rowToEditDay(byDate[priorDates[i]])
@@ -305,10 +316,10 @@ function AvailabilityWeekSection({
   // never itself locked) just gets locked as-is — nothing is overwritten.
   async function handleToggleLocked(next) {
     if (next && editState && isWeekUntouched(editState, dates)) {
-      const sourceWeekStart = await findMostRecentLockedWeek(profileId, weekStart)
+      const sourceWeekStart = await findMostRecentLockedWeek(profileId, weekStart, currentStoreId)
       if (sourceWeekStart) {
         const sourceDates = weekDatesFrom(sourceWeekStart)
-        const byDate = await loadWeekAvailability(profileId, sourceWeekStart)
+        const byDate = await loadWeekAvailability(profileId, sourceWeekStart, currentStoreId)
         const loaded = {}
         dates.forEach((d, i) => {
           loaded[d] = rowToEditDay(byDate[sourceDates[i]])
@@ -350,7 +361,7 @@ function AvailabilityWeekSection({
         setMessage('Error: no approver has been set for this shop yet — please ask your manager.')
         return
       }
-      const oldByDate = await loadWeekAvailability(profileId, weekStart)
+      const oldByDate = await loadWeekAvailability(profileId, weekStart, currentStoreId)
       const details = buildAvailabilityDetails(weekStart, oldByDate, editState)
       if (!details.length) {
         setSaving(false)
@@ -381,7 +392,7 @@ function AvailabilityWeekSection({
         setMessage(`Error: ${reqError.message}`)
         return
       }
-      setPending(await loadPendingAvailability(profileId, weekStart))
+      setPending(await loadPendingAvailability(profileId, weekStart, currentStoreId))
       setPendingDates(new Set(changedDates))
       setSaving(false)
       setMessage(`Sent to ${lock.cutoff.approverName} for approval — it takes effect once they approve.`)
@@ -389,7 +400,7 @@ function AvailabilityWeekSection({
       return
     }
 
-    const { error } = await saveWeekAvailability(profileId, weekStart, editState)
+    const { error } = await saveWeekAvailability(profileId, weekStart, editState, currentStoreId)
     if (error) {
       setSaving(false)
       setMessage(`Error: ${error.message}`)
@@ -424,7 +435,7 @@ function AvailabilityWeekSection({
     // locked pattern forward for someone who never touches This Week again
     // after it's already been auto-copied once.
     const nextWeekStartStr = format(addDays(parseISO(weekStart), 7), 'yyyy-MM-dd')
-    const syncStoreIds = Array.from(new Set([currentStoreId, ...(accessibleStores ?? []).map((s) => s.id)]))
+    const syncStoreIds = [currentStoreId]
     const nextLock = await getAvailabilityWeekLock({ profile, storeIds: syncStoreIds, cutoff: lock?.cutoff, weekStart: nextWeekStartStr })
     if (nextLock.needsApproval) {
       setSaving(false)
@@ -446,12 +457,12 @@ function AvailabilityWeekSection({
     const nextConflicts = findLeaveConflicts(proposedNextForCheck, leaves ?? [])
     if (nextConflicts.length) {
       const conflictDates = new Set(nextConflicts.map((c) => c.dateStr))
-      const existingNext = await loadWeekAvailability(profileId, nextWeekStartStr)
+      const existingNext = await loadWeekAvailability(profileId, nextWeekStartStr, currentStoreId)
       conflictDates.forEach((d) => {
         proposedNextByDate[d] = rowToEditDay(existingNext[d])
       })
     }
-    const { error: syncError } = await saveWeekAvailability(profileId, nextWeekStartStr, proposedNextByDate)
+    const { error: syncError } = await saveWeekAvailability(profileId, nextWeekStartStr, proposedNextByDate, currentStoreId)
     setSaving(false)
     if (syncError) {
       setMessage(`Availability saved, but syncing to next week failed: ${syncError.message}`)
