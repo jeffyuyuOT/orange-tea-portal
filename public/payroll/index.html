@@ -3838,7 +3838,8 @@ async function exportSheetToXlsx(sheet, opts){
       });
       // Jeff, 2026-12-06: "匯出總資料excel，每一欄下面要有Total" -- a bold
       // Total row under every numeric column (Name column carries the label,
-      // the 備註 column is left blank). Summed from the already-rounded
+      // the 備註 column is left blank). Direct rows (pooled cross-store pay) are
+      // excluded from every Total (Jeff 2026-12-06). Summed from the already-rounded
       // displayed values via round2 so the Total always matches what the
       // column shows, to 2 decimals.
       {
@@ -3847,7 +3848,7 @@ async function exportSheetToXlsx(sheet, opts){
         totalRow[0] = "Total";
         for(let ci=1; ci<numCols-1; ci++){
           let sum = 0;
-          for(let ri=1; ri<rows.length; ri++) sum += Number(rows[ri][ci])||0;
+          for(let ri=1; ri<rows.length; ri++){ if(sd.rows[ri-1] && sd.rows[ri-1].paymentType==="Direct") continue; sum += Number(rows[ri][ci])||0; }
           totalRow[ci] = round2(sum);
         }
         rows.push(totalRow.map((v,ci)=>({v, bold:true, border:{top:"medium"}, ...(ci>=1 && ci<numCols-1 ? {decimals2:true} : {})})));
