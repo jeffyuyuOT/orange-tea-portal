@@ -3836,6 +3836,22 @@ async function exportSheetToXlsx(sheet, opts){
         row.push(round2(r.bonus||0), round2(r.directBonusHr||0), bdayNoteFor(r));
         rows.push(row);
       });
+      // Jeff, 2026-12-06: "匯出總資料excel，每一欄下面要有Total" -- a bold
+      // Total row under every numeric column (Name column carries the label,
+      // the 備註 column is left blank). Summed from the already-rounded
+      // displayed values via round2 so the Total always matches what the
+      // column shows, to 2 decimals.
+      {
+        const numCols = header.length;
+        const totalRow = new Array(numCols).fill("");
+        totalRow[0] = "Total";
+        for(let ci=1; ci<numCols-1; ci++){
+          let sum = 0;
+          for(let ri=1; ri<rows.length; ri++) sum += Number(rows[ri][ci])||0;
+          totalRow[ci] = round2(sum);
+        }
+        rows.push(totalRow.map((v,ci)=>({v, bold:true, border:{top:"medium"}, ...(ci>=1 && ci<numCols-1 ? {decimals2:true} : {})})));
+      }
     }
     return {name: (sd.storeName||"Store").slice(0,31), rows, merges: sheetMerges};
   });
