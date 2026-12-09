@@ -5,7 +5,7 @@ import Modal from '../../../../components/ui/Modal'
 import LoadingSpinner from '../../../../components/ui/LoadingSpinner'
 import { brisbaneToday, fmtMoney, isWeekend, monthDates, round2, weekdayOf } from '../bkUtils'
 import { loadOtherIncomeRange, loadPublicHolidays, loadSalesMonth, loadSalesNotesMonth, loadSfPostMonth, saveSalesFields, saveSalesNoteForStores } from '../bkSalesData'
-import { BIZ_INPUTS, bizDayRow, bizDaysFromRows, bizTotals, postMapFromRows } from '../bkSalesUtils'
+import { BIZ_SHOWN, bizDayRow, bizDaysFromRows, bizTotals, postMapFromRows } from '../bkSalesUtils'
 import { Notice, StoreTabs, YearMonthPicker, inputCls } from '../bkUi'
 import BizExportModal from './BizExportModal'
 import BizOverview from './BizOverview'
@@ -343,13 +343,13 @@ export default function BizTab({ stores, topActive = true, onTabDirty, registerS
                 <th className={`${th} sticky left-0 z-30 bg-brand-100 text-left`}>日期</th>
                 <th className={`${th} bg-brand-100`}>
                   總營業額
-                  <div className="text-[10px] font-normal text-gray-500">= POS + Self O + CV×4</div>
+                  <div className="text-[10px] font-normal text-gray-500">= POS + Self O + CV×4 − CVI</div>
                 </th>
                 <th className={`${th} bg-brand-100`}>
                   總杯數
                   <div className="text-[10px] font-normal text-gray-500">= P杯數 + SO杯數</div>
                 </th>
-                {BIZ_INPUTS.map(({ key, label }, i) => (
+                {BIZ_SHOWN.map(({ key, label }, i) => (
                   <th key={key} className={`${th} bg-sky-50 ${i === 0 ? split : ''}`}>
                     {label}
                     {key === 'pos' && linked && <div className="text-[10px] font-normal text-gray-500">SF的 O.POST</div>}
@@ -397,7 +397,7 @@ export default function BizTab({ stores, topActive = true, onTabDirty, registerS
                         {fmtCount(r.cups)}
                       </div>
                     </td>
-                    {BIZ_INPUTS.map(({ key, field, money }, c) => (
+                    {BIZ_SHOWN.map(({ key, field, money }, c) => (
                       <td key={key} className={`${td} bg-sky-50/40 ${c === 0 ? split : ''}`}>
                         <div
                           className="px-1 py-1 text-right tabular-nums text-gray-700"
@@ -436,7 +436,7 @@ export default function BizTab({ stores, topActive = true, onTabDirty, registerS
                   <td className={td}>
                     <div className="px-1 py-1 text-right tabular-nums">{countFmt(src.cups)}</div>
                   </td>
-                  {BIZ_INPUTS.map(({ key, money }, c) => (
+                  {BIZ_SHOWN.map(({ key, money }, c) => (
                     <td key={key} className={`${td} ${c === 0 ? split : ''}`}>
                       {money ? moneyCell(src[key]) : <div className="px-1 py-1 text-right tabular-nums">{countFmt(src[key])}</div>}
                     </td>

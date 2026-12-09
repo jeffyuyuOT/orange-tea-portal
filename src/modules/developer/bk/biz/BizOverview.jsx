@@ -10,9 +10,10 @@ import { MoneyInput, Notice, YearMonthPicker } from '../bkUi'
 // The fields typed here (everything but POS); each store page shows them read-only.
 // A store linked to SF reads its POS from SF's O.POST, so POS is not typed here; a store
 // that is NOT linked (no SF) gets a POS column right after P杯數.
-const NO_POS_INPUTS = BIZ_INPUTS.filter((i) => i.key !== 'pos')
-const inputsFor = (store) => (store.sf_store_id ? NO_POS_INPUTS : BIZ_INPUTS)
-const fieldsFor = (store) => inputsFor(store).map((i) => i.field)
+// The CVI column only shows when 顯示CVI is ticked; its values are always saved with the rest.
+const inputsFor = (store, showCvi) =>
+  BIZ_INPUTS.filter((i) => (store.sf_store_id ? i.key !== 'pos' : true) && (showCvi || i.key !== 'cvi'))
+const fieldsFor = (store) => inputsFor(store, true).map((i) => i.field)
 const ALL_FIELDS = BIZ_INPUTS.map((i) => i.field)
 
 const fmtCount = (n) => (n === null || n === undefined ? '' : round2(n).toLocaleString('en-AU', { maximumFractionDigits: 2 }))
@@ -22,8 +23,10 @@ const split = 'border-l-2 border-l-brand-300'
 // Counts (P杯數, CV, SO杯數) are narrow, the money column (Self O) a bit wider, so five stores fit on one screen.
 const COUNT_W = 54
 const MONEY_W = 78
+// P杯數 and CV need little room; CVI is a money column but a bit narrower than Self O.
+const WIDTHS = { pCups: 44, cv: 40, cvi: 66 }
 const DATE_W = 64
-const colWidth = (money) => (money ? MONEY_W : COUNT_W)
+const colWidth = (money, key) => WIDTHS[key] ?? (money ? MONEY_W : COUNT_W)
 const BLOCK_BG = ['bg-sky-50', 'bg-amber-50']
 const BLOCK_CELL_BG = ['bg-sky-50/40', 'bg-amber-50/40']
 
@@ -37,6 +40,7 @@ export default function BizOverview({ stores, year, month, onYearMonth, onDirtyC
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
+  const [showCvi, setShowCvi] = useState(false)
   const dirty = Object.keys(touched).length > 0
 
   const dates = useMemo(() => monthDates(year, month), [year, month])
@@ -144,14 +148,18 @@ export default function BizOverview({ stores, year, month, onYearMonth, onDirtyC
         <span className="text-sm font-semibold text-brand-900">手動輸入總頁</span>
         <YearMonthPicker year={year} month={month} onChange={onYearMonth} />
         {dirty && <Badge color="brand">有未儲存的變更</Badge>}
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-3">
+          <label className="flex cursor-pointer items-center gap-1.5 text-sm text-gray-700">
+            <input type="checkbox" checked={showCvi} onChange={(e) => setShowCvi(e.target.checked)} className="h-4 w-4 rounded border-gray-300" />
+            顯示CVI
+          </label>
           <Button onClick={save} disabled={saving || loading || !dirty}>
             {saving ? '儲存中…' : '儲存'}
           </Button>
         </div>
       </div>
       <Notice kind="info">
-        各分店的 P杯數、CV、Self O、SO杯數都在這裡輸入，分店頁面會直接讀這裡的數字（分店頁只能看，不能改）。有連結SF的分店，POS 讀SF的 O.POST；沒有連結SF的分店，POS 欄也在這裡輸入（P杯數右邊）。
+        各分店的 P杯數、CV、Self O、SO杯數（以及勾選「顯示CVI」後的 CVI，會從總營業額扣除）都在這裡輸入，分店頁面會直接讀這裡的數字（分店頁只能看，不能改）。有連結SF的分店，POS 讀SF的 O.POST；沒有連結SF的分店，POS 欄也在這裡輸入（P杯數右邊）。
       </Notice>
       {error && <Notice kind="error" onClose={() => setError('')}>{error}</Notice>}
       {msg && <Notice kind="ok" onClose={() => setMsg('')}>{msg}</Notice>}
@@ -160,23 +168,23 @@ export default function BizOverview({ stores, year, month, onYearMonth, onDirtyC
         <LoadingSpinner />
       ) : (
         <div className="max-h-[70vh] overflow-auto rounded-xl border border-brand-100">
-          <table className="table-fixed border-collapse text-[13px]" style={{ width: DATE_W + stores.reduce((sum, s) => sum + inputsFor(s).reduce((a, i) => a + colWidth(i.money), 0), 0) }}>
+          <table className="table-fixed border-collapse text-[13px]" style={{ width: DATE_W + stores.reduce((sum, s) => sum + inputsFor(s, showCvi).reduce((a, i) => a + colWidth(i.money, i.key), 0), 0) }}>
             <colgroup>
               <col style={{ width: DATE_W }} />
-              {stores.flatMap((s) => inputsFor(s).map(({ key, money }) => <col key={`${s.id}${key}`} style={{ width: colWidth(money) }} />))}
+              {stores.flatMap((s) => inputsFor(s, showCvi).map(({ key, money }) => <col key={`${s.id}${key}`} style={{ width: colWidth(money, key) }} />))}
             </colgroup>
             <thead className="sticky top-0 z-20">
               <tr>
                 <th rowSpan={2} className={`${th} sticky left-0 z-30 bg-brand-100 text-left`}>日期</th>
                 {stores.map((s, si) => (
-                  <th key={s.id} colSpan={inputsFor(s).length} className={`${th} ${BLOCK_BG[si % 2]} text-center text-[13px] text-brand-900 ${split}`}>
+                  <th key={s.id} colSpan={inputsFor(s, showCvi).length} className={`${th} ${BLOCK_BG[si % 2]} text-center text-[13px] text-brand-900 ${split}`}>
                     {s.name}
                   </th>
                 ))}
               </tr>
               <tr>
                 {stores.flatMap((s, si) =>
-                  inputsFor(s).map(({ key, label }, i) => (
+                  inputsFor(s, showCvi).map(({ key, label }, i) => (
                     <th key={`${s.id}${key}`} className={`${th} ${BLOCK_BG[si % 2]} ${i === 0 ? split : ''}`}>
                       {label}
                     </th>
@@ -193,7 +201,7 @@ export default function BizOverview({ stores, year, month, onYearMonth, onDirtyC
                       <span className="font-medium">{Number(date.slice(8))}</span> <span className="text-[11px] text-gray-400">{weekdayOf(date)}</span>
                     </td>
                     {stores.flatMap((s, si) =>
-                      inputsFor(s).map(({ key, field, money }, i) => {
+                      inputsFor(s, showCvi).map(({ key, field, money }, i) => {
                         const day = data[s.id]?.[date] ?? {}
                         return (
                           <td key={`${s.id}${key}`} className={`${td} ${BLOCK_CELL_BG[si % 2]} ${i === 0 ? split : ''}`}>
@@ -229,7 +237,7 @@ export default function BizOverview({ stores, year, month, onYearMonth, onDirtyC
               <tr className="bg-brand-50 font-semibold">
                 <td className={`${td} sticky left-0 z-30 bg-brand-50 px-1.5 py-1.5`}>Total</td>
                 {stores.flatMap((s) =>
-                  inputsFor(s).map(({ key, field, money }, i) => (
+                  inputsFor(s, showCvi).map(({ key, field, money }, i) => (
                     <td key={`${s.id}${key}`} className={`${td} ${i === 0 ? split : ''}`}>
                       <div className="px-1 py-1 text-right tabular-nums">{money ? fmtMoney(totals[s.id][field]) : fmtCount(totals[s.id][field])}</div>
                     </td>

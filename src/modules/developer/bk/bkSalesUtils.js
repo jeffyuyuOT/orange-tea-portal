@@ -14,7 +14,11 @@ export const BIZ_INPUTS = [
   { key: 'cv', field: 'cv', label: 'CV', money: false },
   { key: 'selfO', field: 'self_o', label: 'Self O', money: true },
   { key: 'soCups', field: 'so_cups', label: 'SO杯數', money: false },
+  // CVI: typed on the 手動輸入總頁 only (optional column) and subtracted from 總營業額.
+  { key: 'cvi', field: 'cvi', label: 'CVI', money: true, overviewOnly: true },
 ]
+// The columns the read-only store page / exports show (CVI only changes the total).
+export const BIZ_SHOWN = BIZ_INPUTS.filter((i) => !i.overviewOnly)
 
 // ---------------------------------------------------------------------------
 // Dates
@@ -63,7 +67,7 @@ export function dmy(dateStr) {
 // day's O.POST from SF (number or null) — it REPLACES the stored POS when SF has
 // a figure, otherwise the stored POS is used; pass undefined for a store whose
 // POS is typed by hand.
-//   總營業額 = POS + Self O + CV × 4
+//   總營業額 = POS + Self O + CV × 4 − CVI
 //   總杯數   = P杯數 + SO杯數
 export function bizDayRow(day, sfPost) {
   // A linked store reads SF's O.POST; on a day SF has no figure for (e.g. history
@@ -74,13 +78,16 @@ export function bizDayRow(day, sfPost) {
   const cv = toNum(day?.cv)
   const pCups = toNum(day?.p_cups)
   const soCups = toNum(day?.so_cups)
+  const cvi = toNum(day?.cvi)
+  const base = sumOrNull([pos, selfO, cv === null ? null : round2(cv * CV_MULTIPLIER)])
   return {
+    cvi,
     pos,
     selfO,
     cv,
     pCups,
     soCups,
-    total: sumOrNull([pos, selfO, cv === null ? null : round2(cv * CV_MULTIPLIER)]),
+    total: cvi === null ? base : round2((base ?? 0) - cvi),
     cups: sumOrNull([pCups, soCups]),
   }
 }
@@ -112,6 +119,7 @@ export function bizDaysFromRows(rows) {
       cv: r.cv === null || r.cv === undefined ? '' : String(round2(Number(r.cv))),
       p_cups: r.p_cups === null || r.p_cups === undefined ? '' : String(round2(Number(r.p_cups))),
       so_cups: r.so_cups === null || r.so_cups === undefined ? '' : String(round2(Number(r.so_cups))),
+      cvi: r.cvi === null || r.cvi === undefined ? '' : round2(Number(r.cvi)).toFixed(2),
     }
   }
   return map

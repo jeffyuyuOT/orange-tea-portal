@@ -77,7 +77,7 @@ export async function deleteSalesStore(id) {
 // Daily figures
 // ---------------------------------------------------------------------------
 
-const DAY_COLUMNS = 'day, pos, self_o, cv, p_cups, so_cups'
+const DAY_COLUMNS = 'day, pos, self_o, cv, p_cups, so_cups, cvi'
 
 export async function loadSalesMonth(storeId, year, month) {
   return (
@@ -279,6 +279,7 @@ export async function saveSalesDays(storeId, days, { linked, includePos = false 
     const row = { store_id: storeId, day: date, updated_at: now }
     for (const { field } of BIZ_INPUTS) {
       if (skipPos && field === 'pos') continue
+      if (field === 'cvi' && !('cvi' in day)) continue // imports don't carry CVI: leave the stored one
       row[field] = toNum(day[field])
     }
     upserts.push(row)
