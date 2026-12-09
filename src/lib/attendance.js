@@ -156,6 +156,20 @@ export async function getLastEvent(profileId) {
   return data ?? null
 }
 
+// Jeff, 2026-12-09: same query, but tells the caller when it FAILED. getLastEvent above swallows
+// errors, so with a bad connection "the lookup failed" looked exactly like "never punched" and a
+// scan was recorded as a clock-in — Alice's three scans on a weak signal became three clock-ins.
+async function getLastEventChecked(profileId) {
+  const { data, error } = await supabase
+    .from('attendance_events')
+    .select('*')
+    .eq('profile_id', profileId)
+    .order('occurred_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  return { last: data ?? null, error }
+}
+
 // Jeff, 2026-11-17: "同一位員工第一次掃碼是上班，下一次是下班。如果上班後超過 16 小時沒打
 // 下班，下一次掃碼視為新的上班，那筆舊班次會顯示為漏打下班" — a clock-in more than this long
 // ago is no longer treated as a shift still running: nobody works 16 h straight, so the person
@@ -172,7 +186,8 @@ export function isOpenShift(lastEvent, now = Date.now()) {
 // clock-out — except when the last clock-in is older than MAX_SHIFT_MS (above), in which case
 // the scan starts a new shift. `missedPrevious` tells the caller that happened.
 async function getNextEventType(profileId) {
-  const last = await getLastEvent(profileId)
+  const { last, error } = await getLastEventChecked(profileId)
+  if (error) return { lookupError: error }
   if (last?.event_type !== 'clock_in') return { eventType: 'clock_in', missedPrevious: false, last }
   return isOpenShift(last) ? { eventType: 'clock_out', missedPrevious: false, last } : { eventType: 'clock_in', missedPrevious: true, last }
 }
@@ -198,30 +213,85 @@ export const MIN_PUNCH_GAP_MS = 30 * 1000
 export const STALLED_SCAN_MS = 5 * 1000
 export const MAX_SCAN_DELAY_MS = 6 * 60 * 60 * 1000
 
-export async function submitClockEvent(profileId, storeId, scan) {
-  const { eventType, missedPrevious, last } = await getNextEventType(profileId)
-  const delayMs = scan?.deviceMs ? Date.now() - scan.deviceMs : 0
-  const backdate = scan?.atIso && delayMs > STALLED_SCAN_MS && delayMs <= MAX_SCAN_DELAY_MS ? scan.atIso : null
-  const punchMs = backdate ? new Date(backdate).getTime() : Date.now()
-  if (last?.occurred_at) {
-    // Only a positive, under-30s gap blocks: a negative gap (phone clock vs database clock
-    // skew, or a manager-entered future time) must never lock someone out of punching.
-    const sinceLastMs = punchMs - new Date(last.occurred_at).getTime()
-    if (sinceLastMs >= 0 && sinceLastMs < MIN_PUNCH_GAP_MS) {
+//
+// Jeff, 2026-12-09: a scan can now be RETRIED safely (switching Wi-Fi / mobile data while the
+// "Recording…" popup is up). `attempt` = { id, tries, decision } is created once per scan
+// (newPunchAttempt) and passed to every retry: the punch row is inserted with that same primary
+// key, and whether it is a clock-in or clock-out is decided only once — so a retry whose first try
+// had actually reached the server finds its row ("already recorded") instead of adding another
+// punch or flipping into the opposite type.
+export function newPunchAttempt() {
+  const id =
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+          const r = (Math.random() * 16) | 0
+          return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
+        })
+  return { id, tries: 0, decision: null }
+}
+
+async function getPunchById(id) {
+  const { data, error } = await supabase.from('attendance_events').select('*').eq('id', id).maybeSingle()
+  return { data: data ?? null, error }
+}
+
+export async function submitClockEvent(profileId, storeId, scan, attempt = newPunchAttempt()) {
+  attempt.tries += 1
+
+  // A retry: the earlier try may already have been written even though its answer never came back.
+  if (attempt.tries > 1) {
+    const existing = await getPunchById(attempt.id)
+    if (existing.error) return { data: null, error: existing.error, lookupFailed: true }
+    if (existing.data) {
       return {
-        data: null,
+        data: existing.data,
         error: null,
-        tooSoon: true,
-        waitSeconds: Math.max(1, Math.ceil((MIN_PUNCH_GAP_MS - sinceLastMs) / 1000)),
-        lastType: last.event_type,
-        eventType,
-        missedPrevious: false,
+        eventType: existing.data.event_type,
+        missedPrevious: attempt.decision?.missedPrevious ?? false,
       }
     }
   }
-  const row = { profile_id: profileId, store_id: storeId, event_type: eventType }
+
+  if (!attempt.decision) {
+    const { eventType, missedPrevious, last, lookupError } = await getNextEventType(profileId)
+    // Could not even read the previous punch (no/weak connection): record NOTHING rather than
+    // guessing "clock-in" — see getLastEventChecked.
+    if (lookupError) return { data: null, error: lookupError, lookupFailed: true }
+    const delayMs = scan?.deviceMs ? Date.now() - scan.deviceMs : 0
+    const backdated = scan?.atIso && delayMs > STALLED_SCAN_MS && delayMs <= MAX_SCAN_DELAY_MS
+    const punchMs = backdated ? new Date(scan.atIso).getTime() : Date.now()
+    if (last?.occurred_at) {
+      // Only a positive, under-30s gap blocks: a negative gap (phone clock vs database clock
+      // skew, or a manager-entered future time) must never lock someone out of punching.
+      const sinceLastMs = punchMs - new Date(last.occurred_at).getTime()
+      if (sinceLastMs >= 0 && sinceLastMs < MIN_PUNCH_GAP_MS) {
+        return {
+          data: null,
+          error: null,
+          tooSoon: true,
+          waitSeconds: Math.max(1, Math.ceil((MIN_PUNCH_GAP_MS - sinceLastMs) / 1000)),
+          lastType: last.event_type,
+          eventType,
+          missedPrevious: false,
+        }
+      }
+    }
+    attempt.decision = { eventType, missedPrevious }
+  }
+
+  const { eventType, missedPrevious } = attempt.decision
+  const delayMs = scan?.deviceMs ? Date.now() - scan.deviceMs : 0
+  const backdate = scan?.atIso && delayMs > STALLED_SCAN_MS && delayMs <= MAX_SCAN_DELAY_MS ? scan.atIso : null
+  const row = { id: attempt.id, profile_id: profileId, store_id: storeId, event_type: eventType }
   if (backdate) row.occurred_at = backdate
   const { data, error } = await supabase.from('attendance_events').insert(row).select().single()
+  if (error && error.code === '23505') {
+    // Same punch id already exists: an earlier try (or a parallel retry) got through.
+    const existing = await getPunchById(attempt.id)
+    if (existing.data) return { data: existing.data, error: null, eventType: existing.data.event_type, missedPrevious }
+    return { data: null, error: existing.error ?? error, lookupFailed: !!existing.error }
+  }
   return { data, error, eventType, missedPrevious }
 }
 

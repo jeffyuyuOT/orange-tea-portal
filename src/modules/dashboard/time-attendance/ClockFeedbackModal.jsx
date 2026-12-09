@@ -33,9 +33,32 @@ export default function ClockFeedbackModal({ feedback, onClose }) {
       dismissable={false}
       title={isSuccess ? 'Recorded' : isPending ? 'Recording…' : 'Not recorded'}
       footer={
-        <Button onClick={onClose} className="!w-full !py-3 !text-base">
-          OK
-        </Button>
+        // While a scan is still being recorded there is NO close button (closing it is what let
+        // people scan again). After a few seconds: "Retry now" (re-sends the same punch, safe after
+        // switching Wi-Fi / mobile data) and "Give up".
+        isPending ? (
+          feedback.canAct ? (
+            <>
+              <Button variant="secondary" onClick={onClose} className="!py-3 !text-base">
+                Give up
+              </Button>
+              <Button
+                onClick={() => {
+                  // Deliberately returns nothing: Button disables itself while a returned promise is pending,
+                  // and Retry must stay pressable if a retry itself hangs.
+                  feedback.retry?.()
+                }}
+                className="!py-3 !text-base"
+              >
+                Retry now
+              </Button>
+            </>
+          ) : null
+        ) : (
+          <Button onClick={onClose} className="!w-full !py-3 !text-base">
+            OK
+          </Button>
+        )
       }
     >
       {/* Jeff, 2026-10-02: "能大一點嗎，要跳出獨立視窗在螢幕中間的效果" — the
@@ -61,10 +84,9 @@ export default function ClockFeedbackModal({ feedback, onClose }) {
         </div>
       ) : isPending ? (
         <div className="flex flex-col items-center gap-3 py-5 text-center">
-          <span className="text-6xl leading-none" aria-hidden>
-            ⏳
-          </span>
+          <span className="h-14 w-14 animate-spin rounded-full border-4 border-amber-200 border-t-amber-500" aria-hidden />
           <p className="text-2xl font-semibold text-amber-600">{feedback.text}</p>
+          {feedback.sub && <p className="text-base text-gray-600">{feedback.sub}</p>}
         </div>
       ) : (
         <div className="flex flex-col items-center gap-3 py-5 text-center">
