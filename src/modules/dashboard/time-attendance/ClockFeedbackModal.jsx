@@ -48,9 +48,10 @@ export default function ClockFeedbackModal({ feedback, onClose }) {
                   // and Retry must stay pressable if a retry itself hangs.
                   feedback.retry?.()
                 }}
+                disabled={!!feedback.retrying}
                 className="!py-3 !text-base"
               >
-                Retry now
+                {feedback.retrying ? 'Retrying…' : 'Retry now'}
               </Button>
             </>
           ) : null

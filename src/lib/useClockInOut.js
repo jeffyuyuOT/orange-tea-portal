@@ -122,7 +122,13 @@ export function useClockInOut(profileId, accessibleStores) {
     }
     ctxRef.current = ctx
 
-    const retryNow = () => runAttempt(ctx)
+    // Manual "Retry now": show "Retrying…" at once (and for at least ~1 s) so a press on a dead
+    // connection visibly does something, then report the outcome with the time of the try.
+    const retryNow = () => {
+      if (ctx.done) return
+      setFeedback((f) => (f?.type === 'pending' ? { ...f, retrying: true } : f))
+      runAttempt(ctx, true)
+    }
     setFeedback({
       type: 'pending',
       text: 'Recording your clock in/out…',
@@ -160,10 +166,11 @@ export function useClockInOut(profileId, accessibleStores) {
       document.removeEventListener('visibilitychange', onVisible)
     }
 
-    async function runAttempt(c2) {
+    async function runAttempt(c2, manual = false) {
       if (c2.done) return
       c2.runs += 1
       c2.lastStart = Date.now()
+      const startedAt = Date.now()
       let res
       try {
         res = await submitClockEvent(profileId, parsed.storeId, scan, c2.attempt)
@@ -181,17 +188,26 @@ export function useClockInOut(profileId, accessibleStores) {
       if (networkFail) {
         // Not recorded as far as we know, or no answer: stay on the popup and wait for a retry.
         if (c2.runs === 0) {
-          setFeedback((f) =>
-            f?.type === 'pending'
-              ? {
-                  ...f,
-                  offline: true,
-                  canAct: true,
-                  text: 'No connection yet…',
-                  sub: `Switch Wi-Fi or mobile data, then tap Retry — it also retries by itself when you're back online. Do not scan again. (Scanned at ${scanTimeText})`,
-                }
-              : f
-          )
+          const show = () => {
+            if (c2.done) return
+            const triedAt = new Date().toLocaleTimeString()
+            setFeedback((f) =>
+              f?.type === 'pending'
+                ? {
+                    ...f,
+                    offline: true,
+                    canAct: true,
+                    retrying: false,
+                    text: manual ? 'Still no connection…' : 'No connection yet…',
+                    sub: `Switch Wi-Fi or mobile data, then tap Retry — it also retries by itself when you're back online. Do not scan again. (Scanned at ${scanTimeText}${manual ? ` · last tried ${triedAt}` : ''})`,
+                  }
+                : f
+            )
+          }
+          // Keep "Retrying…" visible for at least 1 s after a manual press.
+          const wait = manual ? Math.max(0, 1000 - (Date.now() - startedAt)) : 0
+          if (wait) setTimeout(show, wait)
+          else show()
         }
         return
       }
