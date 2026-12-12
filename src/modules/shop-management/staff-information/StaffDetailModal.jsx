@@ -5,6 +5,7 @@ import Modal from '../../../components/ui/Modal'
 import Button from '../../../components/ui/Button'
 import StaffDocumentsSection from '../../../components/StaffDocumentsSection'
 import { retainedUntil } from '../../../lib/retention'
+import { invokeFunction } from '../../../lib/invokeFunction'
 
 export default function StaffDetailModal({ staff, onClose, onSaved }) {
   const { profile: me, currentStoreId, accessibleStores } = useAuth()
@@ -19,6 +20,18 @@ export default function StaffDetailModal({ staff, onClose, onSaved }) {
   // migration 0060_accountant_role_and_profile_fields.sql); this is just
   // what stops that role from editing anyone it CAN see.
   const isReadOnly = me?.role === 'accountant'
+  // Jeff, 2026-12-12: "可以讓有staff information權限的人去delete user" — permanent delete from here too (it used
+  // to be admin-only, in User Management). Same rule the delete-users Edge Function enforces: never yourself;
+  // an admin / developer / shop manager account only by an admin; a person who is also on a store you don't
+  // belong to only by an admin (the function reports that one itself).
+  const meIsAdmin = me?.role === 'admin' || me?.role === 'developer'
+  const canPermanentlyDelete =
+    !isReadOnly &&
+    staff.id !== me?.id &&
+    (meIsAdmin || !['admin', 'developer', 'shop_manager'].includes(staff.role))
+  const [confirmPermDelete, setConfirmPermDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   // Jeff, 2026-09-30: "staff information的TFN移到Address下面...只有
   // developer,admin跟accountant看的到...在shop managerment裡新增可勾取
   // Staff confidential，如果有勾取的話則可以看到...manager預設不勾取" --
@@ -107,6 +120,23 @@ export default function StaffDetailModal({ staff, onClose, onSaved }) {
     onSaved()
   }
 
+  async function deletePermanently() {
+    setDeleting(true)
+    setDeleteError('')
+    const { data, error } = await invokeFunction('delete-users', { user_ids: [staff.id] })
+    setDeleting(false)
+    if (error) {
+      setDeleteError(error)
+      return
+    }
+    const failed = data?.failed?.[0]
+    if (failed) {
+      setDeleteError(failed.error)
+      return
+    }
+    onSaved()
+  }
+
   async function deactivate() {
     const { error } = await supabase.from('profiles').update({ is_active: false }).eq('id', staff.id)
     if (error) {
@@ -124,9 +154,27 @@ export default function StaffDetailModal({ staff, onClose, onSaved }) {
       footer={
         isReadOnly ? null : (
           <>
-            <Button variant="danger" onClick={() => setConfirmDelete(true)}>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirmPermDelete(false)
+                setConfirmDelete(true)
+              }}
+            >
               Remove staff
             </Button>
+            {canPermanentlyDelete && (
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setConfirmDelete(false)
+                  setDeleteError('')
+                  setConfirmPermDelete(true)
+                }}
+              >
+                Delete permanently
+              </Button>
+            )}
             <Button onClick={save} disabled={saving}>
               {saving ? 'Saving…' : 'Save'}
             </Button>
@@ -284,6 +332,23 @@ export default function StaffDetailModal({ staff, onClose, onSaved }) {
               Cancel
             </Button>
           </div>
+        </div>
+      )}
+
+      {canPermanentlyDelete && confirmPermDelete && (
+        <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          Permanently delete {staff.first_name}? Their login is removed and so are their clock in/out records, leave,
+          availability, study and quiz records, and uploaded documents. This cannot be undone — use "Remove staff"
+          instead to just make them inactive.
+          <div className="mt-2 flex gap-2">
+            <Button variant="danger" disabled={deleting} onClick={deletePermanently}>
+              {deleting ? 'Deleting…' : 'Yes, delete permanently'}
+            </Button>
+            <Button variant="secondary" disabled={deleting} onClick={() => setConfirmPermDelete(false)}>
+              Cancel
+            </Button>
+          </div>
+          {deleteError && <p className="mt-2 whitespace-pre-line text-red-600">{deleteError}</p>}
         </div>
       )}
 

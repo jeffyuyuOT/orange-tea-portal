@@ -114,7 +114,7 @@ export default function StaffListPage() {
               time, but not yet linked to a real account in User Management
               (see Admin Center > User Management). The only thing about
               them that lives here is the name other people see for them;
-              renaming, removing, or linking them stays in User Management. */}
+              renaming their original name stays in User Management; linking and removing are here. */}
           <h2 className="mb-2 text-sm font-semibold text-brand-700">Pending staff</h2>
           {!pendingStaff.length ? (
             <EmptyState label="No pending staff at this store." />
@@ -164,6 +164,7 @@ export default function StaffListPage() {
       {selectedPending && (
         <PendingStaffDetailModal
           pending={selectedPending}
+          staffOptions={staff.filter((s) => s.is_active)}
           onClose={() => setSelectedPending(null)}
           onSaved={() => {
             setSelectedPending(null)
