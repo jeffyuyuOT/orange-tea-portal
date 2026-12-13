@@ -5,6 +5,7 @@ import { EmptyState } from './LoadingSpinner'
 
 const IMAGE_EXT_RE = /\.(jpe?g|png|gif|webp|svg|bmp)$/i
 const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|avi|mkv)$/i
+const PDF_EXT_RE = /\.pdf$/i
 
 // Jeff, 2026-10-02: "admin centre裡的formula, admin quiz，add image/video
 // 旁都新增'+ from file repository'，選擇的話可以從file repository新增檔
@@ -30,6 +31,9 @@ const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|avi|mkv)$/i
 // relative path) can build one, while callers that just want the bucket-
 // relative path/display name (Shop Training's attachments, already in that
 // shape) can destructure what they need.
+// Jeff, 2026-12-13: "formula編輯頁面，+ from file repository只能選取圖檔，不能選取pdf檔" — a further
+// `accept` value, 'media_pdf' (image + video + PDF), is what Formula Database's step / notes / video
+// pickers now use.
 export default function FileRepositoryPicker({ accept = 'image', title, onSelect, onClose }) {
   const [files, setFiles] = useState(null) // null = still loading
   const [search, setSearch] = useState('')
@@ -44,6 +48,8 @@ export default function FileRepositoryPicker({ accept = 'image', title, onSelect
         if (accept === 'image') rows = rows.filter((f) => IMAGE_EXT_RE.test(f.file_path))
         else if (accept === 'video') rows = rows.filter((f) => VIDEO_EXT_RE.test(f.file_path))
         else if (accept === 'media') rows = rows.filter((f) => IMAGE_EXT_RE.test(f.file_path) || VIDEO_EXT_RE.test(f.file_path))
+        else if (accept === 'media_pdf')
+          rows = rows.filter((f) => IMAGE_EXT_RE.test(f.file_path) || VIDEO_EXT_RE.test(f.file_path) || PDF_EXT_RE.test(f.file_path))
         // 'all' — no filtering
         setFiles(rows)
       })

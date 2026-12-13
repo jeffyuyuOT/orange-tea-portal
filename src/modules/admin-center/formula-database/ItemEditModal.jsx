@@ -1021,7 +1021,7 @@ export default function ItemEditModal({ item, nextSortOrder, onClose, onSaved })
     </Modal>
     {picking && (
       <FileRepositoryPicker
-        accept={picking === 'custom' ? 'image' : 'media'}
+        accept={picking === 'custom' ? 'image' : 'media_pdf'}
         onSelect={(f) => {
           const url = fileRepositoryUrl(f)
           if (picking === 'custom') setCustomImagePath(url)

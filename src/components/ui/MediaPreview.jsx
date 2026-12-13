@@ -13,6 +13,17 @@ export default function MediaPreview({ src, alt = '', className = '' }) {
   if (!kind) return null
   if (kind === 'video') return <video src={src} controls className={className} />
   if (kind === 'image') return <img src={src} alt={alt} className={className} />
+  if (kind === 'pdf')
+    return (
+      <a
+        href={src}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex items-center gap-1 text-sm font-medium text-brand-600 hover:underline"
+      >
+        📄 Open PDF
+      </a>
+    )
   return (
     <a
       href={src}
