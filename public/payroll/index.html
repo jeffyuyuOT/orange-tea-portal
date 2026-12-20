@@ -2030,7 +2030,7 @@ async function syncEmployeesFromStaffInfo(store, real){
       // (a changed, non-blank value still does).
       const BANK_KEYS = ["bankAccountName","bankBsb","bankAccountNumber"];
       ["dob","tfn","email","phone",...BANK_KEYS,"name"].forEach(k=>{
-        if(BANK_KEYS.includes(k) && !rs[k]) return;
+        if((BANK_KEYS.includes(k) || k==="tfn") && !rs[k]) return; // Jeff, 2026-12-21: TFN cleared by retention job too -- blank must not overwrite PR's copy
         if(existing[k]!==rs[k]){ existing[k]=rs[k]; changed=true; }
       });
       if(existing.hireDate!==rs.hireDate){ existing.hireDate = rs.hireDate; changed=true; }
@@ -2342,7 +2342,7 @@ async function importFromOTPortal(){
       : await fetchStoresFromRoster(workingSheet.dateFrom, workingSheet.dateTo, importStores);
     if(skippedStores.length) res.warnings.push(`以下 OT Portal 分店不在「資料管理 > 分店管理」裡，已略過不匯入：${skippedStores.map(s=>s.name).join("、")}`);
     if(!res.stores.length){ toast("OT Portal 在目前選擇的日期區間內沒有可匯入的資料"); return; }
-    await ingestParsedStores(res.stores, res.warnings);
+    await ingestParsedStores(res.stores, res.warnings, { fromOtPortal: true, source });
   }catch(err){ toast("從 OT Portal 匯入失敗: "+err.message); }
 }
 
@@ -3423,7 +3423,7 @@ function showPayWarningsModal(w, opts){
     const back = $("#mback",m); if(back) back.onclick = ()=>done(false);
   });
 }
-async function ingestParsedStores(parsedStores, warnings){
+async function ingestParsedStores(parsedStores, warnings, opts){
   warnings = warnings||[];
   parsedStores = mergeParsedStores(parsedStores);
   // Resolve (but don't yet save) each parsed store against existing records, and
@@ -3538,6 +3538,11 @@ async function ingestParsedStores(parsedStores, warnings){
         }
       });
     }
+    // Jeff, 2026-12-21: remember that this sheet was filled from OT Portal -- once it is submitted, the DB retention job
+    // (cleanup_payroll_sensitive / payroll_submitted_at) treats the employees on it as "paid" and clears TFN/bank data.
+    if(opts && opts.fromOtPortal){
+      workingSheet.otPortalImport = { source: opts.source, importedAt: new Date().toISOString() };
+    }
     bdayNotes.forEach(n=>warnings.push(n));
     if(pendingTransfers.length) applyCrossStoreTransfers(pendingTransfers, warnings);
     if(directPools.size) applyDirectPools(directPools, warnings);
@@ -3604,6 +3609,7 @@ function openClearDataModal(){
   $("#mconfirm").onclick = async ()=>{
     workingSheet.stores = {};
     workingSheet.pendingCharges = [];
+    delete workingSheet.otPortalImport; // Jeff, 2026-12-21: cleared data is no longer an OT Portal import
     // Also remove any support-ledger charges already persisted from a
     // previous save of THIS calc sheet, so clearing the data doesn't leave
     // orphaned cross-store debt records behind.
