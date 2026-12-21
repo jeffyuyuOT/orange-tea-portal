@@ -531,8 +531,14 @@ export default function MessagePage() {
   // to reveal. The row itself is a plain div (not a <button>) so the
   // checkbox/star/trash controls on its left can be real interactive
   // elements without illegally nesting a button inside a button.
-  function renderRow(item, { nested = false, supportBadge = null, threadCount = 0, expanded = false, onToggle = null } = {}) {
+  function renderRow(item, { nested = false, supportBadge = null, threadCount = 0, threadUnread = 0, expanded = false, onToggle = null } = {}) {
     const unread = item.origin === 'received' && !item.readAt
+    // Jeff, 2026-12-22: "只要串裡有未讀的回覆，主列就用粗體，並顯示N unread" -- the
+    // Message badge counts every unread copy, including replies folded under a
+    // thread's primary row, so a collapsed thread hiding unread replies looked
+    // fully read while the badge still showed a number. While collapsed, the
+    // primary row now goes bold and shows how many hidden replies are unread.
+    const hiddenUnread = threadCount > 0 && !expanded ? threadUnread : 0
     // Jeff, 2026-10-08: "developer的sent裡如果有系統公告信，後面的to誰統一寫
     // 成to all user" — a developer's "All" broadcast (sender_name stamped
     // 'System' — see ComposeMessageModal) fans out to every active user at
@@ -606,11 +612,12 @@ export default function MessagePage() {
               標籤了" — bold vs normal weight now carries the unread/read
               distinction on its own, so the red "New"/"Update" badge that
               used to sit here is gone. */}
-          <span className={unread ? 'font-semibold text-gray-900' : 'font-normal text-gray-500'}>{item.subject}</span>
+          <span className={unread || hiddenUnread > 0 ? 'font-semibold text-gray-900' : 'font-normal text-gray-500'}>{item.subject}</span>
           {/* Which store this message belongs to — helps someone
               managing several stores tell them apart at a glance. */}
           <Badge color="gray">{storeNameById.get(item.store_id) ?? 'Unknown store'}</Badge>
           {threadCount > 0 && !expanded && <span className="text-xs text-gray-400">+{threadCount} in thread</span>}
+          {hiddenUnread > 0 && <span className="text-xs font-semibold text-brand-600">{hiddenUnread} unread</span>}
         </div>
         <span className="shrink-0 text-xs text-gray-400">
           {item.origin === 'sent'
@@ -849,6 +856,7 @@ export default function MessagePage() {
                 {renderRow(primary, {
                   supportBadge,
                   threadCount: replies.length,
+                  threadUnread: replies.filter((r) => r.origin === 'received' && !r.readAt).length,
                   expanded,
                   onToggle: (e) => toggleExpanded(rootId, e),
                 })}
