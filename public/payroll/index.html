@@ -233,6 +233,21 @@ const DEFAULT_JUNIOR_PCT = [ // age -> % of adult rate
   {maxAge:20, pct:0.90},
   {maxAge:999, pct:1.0},
 ];
+// Jeff, 2026-12-21: government junior-rate reform (Fast Food / General Retail /
+// Pharmacy Awards). An 18-20 year old who has worked for the SAME employer for
+// MORE than 6 months moves to a stepped schedule that reaches 100% on
+// 2029-07-01; everyone else (under 18, or 18-20 with <= 6 months) stays on
+// DEFAULT_JUNIOR_PCT above. Each stage applies from the first FULL pay period
+// starting on or after `from`, so it is looked up with the calc sheet's period
+// START date. pct[] is the % of the adult rate for age 18 / 19 / 20.
+const DEFAULT_JUNIOR_TENURE = [
+  {from:"2026-12-01", pct:[0.75,0.85,0.95]},
+  {from:"2027-07-01", pct:[0.80,0.90,1.00]},
+  {from:"2027-12-01", pct:[0.85,0.95,1.00]},
+  {from:"2028-07-01", pct:[0.90,1.00,1.00]},
+  {from:"2028-12-01", pct:[0.95,1.00,1.00]},
+  {from:"2029-07-01", pct:[1.00,1.00,1.00]},
+];
 // One shared set of Saturday/Sunday/Public holiday multipliers, applied to the
 // FT/PT base rate -- Casual never gets its own independently-configured
 // weekend/PH multiplier. Casual's rate for every bucket (including weekday) is
@@ -421,6 +436,7 @@ function defaultSettings(){
     weekendSplit:false,
     awardLevels: JSON.parse(JSON.stringify(DEFAULT_AWARD_LEVELS)),
     juniorPct: JSON.parse(JSON.stringify(DEFAULT_JUNIOR_PCT)),
+    juniorTenure: JSON.parse(JSON.stringify(DEFAULT_JUNIOR_TENURE)),
     penalty: JSON.parse(JSON.stringify(DEFAULT_PENALTY)),
     taxBrackets:{ withThreshold: annualBracketsWithThreshold(), noThreshold: annualBracketsNoThreshold(), medicareLevy:0.02 },
     autoBackup:false,
@@ -1390,8 +1406,28 @@ function splitChristmasEveShift(iso, totalWorkedHours, raw, weekendSplit){
   const afterHrs = round2(totalWorkedHours - beforeHrs); // preserves the exact original total after rounding
   return {beforeType, beforeHrs, afterHrs};
 }
-function juniorPctForAge(settings, age){
+function addMonthsISO(iso, n){
+  const d = fromISO(iso), day = d.getDate();
+  d.setDate(1); d.setMonth(d.getMonth()+n);
+  const last = new Date(d.getFullYear(), d.getMonth()+1, 0).getDate();
+  d.setDate(Math.min(day, last));
+  return toISO(d);
+}
+// First day on which the employee counts as having worked "more than 6 months"
+// for the same employer (the day after the 6-month anniversary of hireDate).
+// null when there is no hire date on file -> treated as NOT eligible (old rates).
+function tenureEligibleFrom(hireIso){
+  return hireIso ? addDays(addMonthsISO(hireIso,6),1) : null;
+}
+// ctx = {tenure:true|false, stageIso:'YYYY-MM-DD'} -- built by tenureCtx().
+function juniorPctForAge(settings, age, ctx){
   if(age==null) return 1.0;
+  if(ctx && ctx.tenure && age>=18 && age<=20){
+    const stages = (settings.juniorTenure||DEFAULT_JUNIOR_TENURE).slice().sort((a,b)=>a.from<b.from?-1:1);
+    let hit = null;
+    for(const st of stages){ if(ctx.stageIso && ctx.stageIso>=st.from) hit = st; }
+    if(hit){ const v = hit.pct[age-18]; if(v!=null) return v; }
+  }
   const table = settings.juniorPct||DEFAULT_JUNIOR_PCT;
   for(const row of table){ if(age<=row.maxAge) return row.pct; }
   return 1.0;
@@ -1403,12 +1439,16 @@ function juniorPctForAge(settings, age){
 // (e.g. 27.81*2 + 27.81*0.5 evaluates to 69.52499999999999, not 69.525 --
 // without the epsilon that would incorrectly round down to 69.52).
 function roundRateHalfUp2(n){ return Math.round((n||0)*100 + 1e-9)/100; }
-function computeAwardRates(settings, levelId, paymentType, age){
+function tenureCtx(match, onIso, stageIso){
+  const from = match ? tenureEligibleFrom(match.hireDate) : null;
+  return {tenure: !!(from && onIso && onIso>=from), stageIso: stageIso||onIso};
+}
+function computeAwardRates(settings, levelId, paymentType, age, ctx){
   // returns {weekday, saturday, sunday, publicHoliday} hourly rates, each
   // rounded to 2dp via standard round-half-up (四捨五入) -- see roundRateHalfUp2() above.
   const level = (settings.awardLevels||[]).find(l=>l.id===levelId) || (settings.awardLevels||[])[0];
   if(!level) return {weekday:0,saturday:0,sunday:0,publicHoliday:0};
-  const jp = juniorPctForAge(settings, age);
+  const jp = juniorPctForAge(settings, age, ctx);
   const pen = settings.penalty||DEFAULT_PENALTY;
   // The junior-adjusted weekday base rate is rounded to 2dp FIRST (this is the
   // rate actually published/paid as the weekday rate), and every other bucket
@@ -1681,38 +1721,54 @@ function buildRowsForStore(store, parsedEmp, empRecords, calcSheet, settings, ol
     const match = empRecords.find(e=>e.storeId===store.id && e.name.trim().toLowerCase()===pe.name.trim().toLowerCase());
     if(match) usedEmpIds.add(match.id);
     const bdayIso = match ? birthdayInRange(match.dob, calcSheet.dateFrom, calcSheet.dateTo) : null;
-    // Only actually split the row in two if the birthday crosses into a
-    // DIFFERENT pay rate (e.g. a junior-rate age bracket boundary). If the
-    // rate before and after is identical -- e.g. turning 15 while the junior
-    // table's bracket only changes at 17, or any manual/CA rate (never
-    // age-dependent to begin with) -- a split just produces two rows with the
-    // same rate for no reason, so we fall through to the single-row path
-    // using the age as of period end (same convention as an employee with no
-    // birthday in the period at all).
-    const ratesChangeAtBday = match && bdayIso &&
-      !ratesEqual(computeRowRates(match, calcAge(match.dob, addDays(bdayIso,-1)), settings),
-                  computeRowRates(match, calcAge(match.dob, bdayIso), settings));
-    if(ratesChangeAtBday){
-      const beforeTo = addDays(bdayIso,-1);
-      const ageBefore = calcAge(match.dob, beforeTo);
-      const ageAfter = calcAge(match.dob, bdayIso);
-      const beforeDaily = {}, afterDaily = {}, beforeRaw = {}, afterRaw = {};
-      for(const iso in pe.dailyHours){
-        if(iso<bdayIso){ beforeDaily[iso]=pe.dailyHours[iso]; if(pe.dailyRaw && pe.dailyRaw[iso]) beforeRaw[iso]=pe.dailyRaw[iso]; }
-        else { afterDaily[iso]=pe.dailyHours[iso]; if(pe.dailyRaw && pe.dailyRaw[iso]) afterRaw[iso]=pe.dailyRaw[iso]; }
+    // Jeff, 2026-12-21: a rate can now also change on the day an 18-20 year
+    // old passes 6 months with the employer (see DEFAULT_JUNIOR_TENURE), not
+    // just on a birthday. Collect every in-period date that could change the
+    // rate, keep only those where the rate really differs from the day
+    // before, and split the row into one segment per kept date. With a single
+    // birthday date this reproduces the old "(Before BD)"/"(After BD)" pair.
+    const periodFrom = calcSheet.dateFrom, periodTo = calcSheet.dateTo;
+    const tenureIso = (match && match.hireDate) ? tenureEligibleFrom(match.hireDate) : null;
+    const tenureInPeriod = (tenureIso && tenureIso>periodFrom && tenureIso<=periodTo) ? tenureIso : null;
+    const rateAt = iso => computeRowRates(match, calcAge(match.dob, iso), settings, iso, periodFrom);
+    const cands = [];
+    if(match && bdayIso) cands.push({iso:bdayIso, kind:"bd"});
+    if(match && tenureInPeriod) cands.push({iso:tenureInPeriod, kind:"6m"});
+    cands.sort((a,b)=>a.iso<b.iso?-1:a.iso>b.iso?1:0);
+    const events = [];
+    cands.forEach(c=>{
+      if(!ratesEqual(rateAt(addDays(c.iso,-1)), rateAt(c.iso))){
+        const last = events[events.length-1];
+        if(last && last.iso===c.iso) last.kinds.push(c.kind); else events.push({iso:c.iso, kinds:[c.kind]});
       }
-      const bBuckets = sumDailyIntoBuckets(beforeDaily, store, settings.weekendSplit, calcSheet.dateFrom, calcSheet.dateTo, beforeRaw);
-      const aBuckets = sumDailyIntoBuckets(afterDaily, store, settings.weekendSplit, calcSheet.dateFrom, calcSheet.dateTo, afterRaw);
-      const rBefore = makeRow(match, pe.name, ageBefore, bBuckets, settings, "(Before BD)", calcSheet.dateFrom, beforeTo);
-      const rAfter = makeRow(match, pe.name, ageAfter, aBuckets, settings, "(After BD)", bdayIso, calcSheet.dateTo);
-      rBefore.birthdayInPeriod = rAfter.birthdayInPeriod = true;
-      carryForwardAdjustments(rBefore);
-      carryForwardAdjustments(rAfter);
-      rows.push(rBefore, rAfter);
+    });
+    if(events.length){
+      const starts = [periodFrom, ...events.map(e=>e.iso)];
+      const allKinds = new Set(); events.forEach(e=>e.kinds.forEach(k=>allKinds.add(k)));
+      const labels = [];
+      if(events.length===1 && allKinds.size===1 && allKinds.has("bd")) labels.push("(Before BD)","(After BD)");
+      else if(events.length===1 && allKinds.size===1) labels.push("(Before 6M)","(After 6M)");
+      else starts.forEach((_,k)=>labels.push("(Part "+(k+1)+")"));
+      const segRows = [];
+      starts.forEach((st,k)=>{
+        const en = k<starts.length-1 ? addDays(starts[k+1],-1) : periodTo;
+        const daily = {}, raw = {};
+        for(const iso in pe.dailyHours){
+          if(iso>=st && iso<=en){ daily[iso]=pe.dailyHours[iso]; if(pe.dailyRaw && pe.dailyRaw[iso]) raw[iso]=pe.dailyRaw[iso]; }
+        }
+        const b = sumDailyIntoBuckets(daily, store, settings.weekendSplit, periodFrom, periodTo, raw);
+        const r = makeRow(match, pe.name, calcAge(match.dob, en), b, settings, labels[k], st, en, periodFrom);
+        r.isBirthdaySplit = allKinds.has("bd");
+        r.tenureSplit = allKinds.has("6m");
+        if(bdayIso) r.birthdayInPeriod = true;
+        carryForwardAdjustments(r);
+        segRows.push(r);
+      });
+      rows.push(...segRows);
     } else {
       const buckets = sumDailyIntoBuckets(pe.dailyHours, store, settings.weekendSplit, calcSheet.dateFrom, calcSheet.dateTo, pe.dailyRaw);
       const age = match ? calcAge(match.dob, calcSheet.dateTo) : null;
-      const row = makeRow(match, pe.name, age, buckets, settings, "", calcSheet.dateFrom, calcSheet.dateTo);
+      const row = makeRow(match, pe.name, age, buckets, settings, "", calcSheet.dateFrom, calcSheet.dateTo, calcSheet.dateFrom);
       // Still flag that a birthday fell inside the period even though it
       // didn't change the rate (and so didn't warrant a row split) -- a
       // fixed/manual-rate employee's birthday is still worth a nudge to
@@ -1732,25 +1788,25 @@ function buildRowsForStore(store, parsedEmp, empRecords, calcSheet, settings, ol
 // can compare the before-birthday vs after-birthday rate WITHOUT building a
 // full row, to decide whether a birthday split is actually needed (see
 // buildRowsForStore below).
-function computeRowRates(match, age, settings){
+function computeRowRates(match, age, settings, onIso, stageIso){
   if(!match) return emptyBuckets();
   if(match.paymentType==="CA") return makeRatesObj(match.rates.weekday, match.rates.saturday, match.rates.sunday, match.rates.publicHoliday);
   if(match.rateMode==="manual") return makeRatesObj(match.rates.weekday, match.rates.saturday, match.rates.sunday, match.rates.publicHoliday);
-  const r = computeAwardRates(settings, match.level, match.paymentType, age);
+  const r = computeAwardRates(settings, match.level, match.paymentType, age, tenureCtx(match, onIso, stageIso));
   return makeRatesObj(r.weekday, r.saturday, r.sunday, r.publicHoliday);
 }
 function ratesEqual(a, b){
   return a.weekday===b.weekday && a.saturday===b.saturday && a.sunday===b.sunday && a.publicHoliday===b.publicHoliday;
 }
-function makeRow(match, displayName, age, buckets, settings, splitLabel, periodFrom, periodTo){
+function makeRow(match, displayName, age, buckets, settings, splitLabel, periodFrom, periodTo, stageIso){
   let rates, cashRates, hourCap, noCapSplit, schoolCapBasis=null, schoolCapUnknownYear=false;
   if(!match){
     rates = emptyBuckets(); cashRates = emptyBuckets(); hourCap = null; noCapSplit = true;
   } else if(match.paymentType==="CA"){
-    rates = computeRowRates(match, age, settings);
+    rates = computeRowRates(match, age, settings, periodTo, stageIso||periodFrom);
     cashRates = emptyBuckets(); hourCap = null; noCapSplit = true;
   } else {
-    rates = computeRowRates(match, age, settings);
+    rates = computeRowRates(match, age, settings, periodTo, stageIso||periodFrom);
     const cr = match.cashRates || rates;
     cashRates = makeRatesObj(cr.weekday||0, cr.saturday||0, cr.sunday||0, cr.publicHoliday||0);
     if(match.isSchoolStudent && periodFrom && periodTo){
@@ -1849,6 +1905,7 @@ async function loadAllData(){
   currentSettings = await idbGet("settings","app");
   if(!currentSettings){ currentSettings = defaultSettings(); await idbPut("settings", currentSettings); }
   if(!currentSettings.taxBrackets) currentSettings.taxBrackets = {withThreshold:annualBracketsWithThreshold(),noThreshold:annualBracketsNoThreshold(),medicareLevy:0.02};
+  if(!currentSettings.juniorTenure){ currentSettings.juniorTenure = JSON.parse(JSON.stringify(DEFAULT_JUNIOR_TENURE)); await idbPut("settings", currentSettings); }
   if(currentSettings.syncStaffInfoFully===undefined){ currentSettings.syncStaffInfoFully = false; await idbPut("settings", currentSettings); }
   if(currentSettings.otImportSource===undefined){ currentSettings.otImportSource = null; await idbPut("settings", currentSettings); }
   // Migrate the old {permanent:{...}, casual:{...}} penalty shape (two
@@ -2552,7 +2609,8 @@ function nameTagsHtml(row){
   const bdayTag = !row.birthdayInPeriod ? '' : (row.paymentType==="CA" || row.rateMode==="manual")
     ? `<span class="split-tag warn" title="此員工在本次計算期間內生日增加一歲。費率為固定/手動輸入，系統不會自動調整，請確認是否需要手動更新費率。">⚠️ 生日+1歲（固定費率未自動調整）</span>`
     : (row.isBirthdaySplit ? `<span class="split-tag bday" title="此員工在本次計算期間內生日增加一歲，已依新年齡自動調整 Award 費率。">🎂 生日+1歲</span>` : '');
-  return `${row.unregistered?'<span class="split-tag">未登記</span>':''}${crossTag}${directTag}${bdayTag}`;
+  const tenureTag = row.tenureSplit ? `<span class="split-tag bday" title="此員工在本次計算期間內於同一雇主滿 6 個月（18–20 歲），已自動改用新制未成年費率。">📅 滿6個月新費率</span>` : '';
+  return `${row.unregistered?'<span class="split-tag">未登記</span>':''}${crossTag}${directTag}${bdayTag}${tenureTag}`;
 }
 // English-only equivalent of nameTagsHtml, used on 會計資料 (accounting) --
 // that view is entirely in English per spec, including this note.
@@ -2561,7 +2619,8 @@ function nameTagsHtmlEn(row){
   const bdayTag = !row.birthdayInPeriod ? '' : (row.paymentType==="CA" || row.rateMode==="manual")
     ? `<span class="split-tag warn" title="This employee turned a year older during this period. Their rate is fixed/manually entered and was NOT auto-adjusted -- please confirm whether it needs updating.">⚠️ Birthday +1yr (rate not auto-adjusted)</span>`
     : (row.isBirthdaySplit ? `<span class="split-tag bday" title="This employee turned a year older during this period; their Award rate was auto-adjusted for the new age.">🎂 Birthday +1yr</span>` : '');
-  return `${row.unregistered?'<span class="split-tag">Unregistered</span>':''}${crossTag}${bdayTag}`;
+  const tenureTag = row.tenureSplit ? `<span class="split-tag bday" title="This employee passed 6 months with the employer during this period; their junior rate was auto-adjusted.">📅 6 months+ rate</span>` : '';
+  return `${row.unregistered?'<span class="split-tag">Unregistered</span>':''}${crossTag}${bdayTag}${tenureTag}`;
 }
 // 會計資料 shows age instead of DOB (that whole view is English-only per
 // spec) -- 21 and up is shown as "Adult" rather than a specific number.
@@ -2607,7 +2666,7 @@ function refreshUnknownAgeRows(rows, settings, periodTo){
     // age-derived to begin with (see computeRowRates), so there's no rate
     // to recompute for those, only the age display above.
     if(match.paymentType!=="CA" && match.rateMode!=="manual"){
-      const r = computeAwardRates(settings, match.level, match.paymentType, age);
+      const r = computeAwardRates(settings, match.level, match.paymentType, age, tenureCtx(match, periodTo, periodTo));
       row.rates = makeRatesObj(r.weekday, r.saturday, r.sunday, r.publicHoliday);
     }
   });
@@ -3193,7 +3252,7 @@ function applyCrossStoreTransfers(pendingTransfers, warnings){
     let row = homeSd.rows.find(r=>r.employeeId===t.foreignMatch.id && !r.splitLabel);
     if(!row){
       const age = t.foreignMatch.dob ? calcAge(t.foreignMatch.dob, workingSheet.dateTo) : null;
-      row = makeRow(t.foreignMatch, t.foreignMatch.name, age, emptyBuckets(), currentSettings, "");
+      row = makeRow(t.foreignMatch, t.foreignMatch.name, age, emptyBuckets(), currentSettings, "", workingSheet.dateFrom, workingSheet.dateTo, workingSheet.dateFrom);
       homeSd.rows.push(row);
     }
     Object.keys(buckets).forEach(k=>{ row.adj[k] = (row.adj[k]||0) + buckets[k]; });
@@ -3209,7 +3268,7 @@ function applyCrossStoreTransfers(pendingTransfers, warnings){
       rates = t.foreignMatch.rates;
     } else {
       const age = t.foreignMatch.dob ? calcAge(t.foreignMatch.dob, workingSheet.dateTo) : null;
-      const r = computeAwardRates(currentSettings, t.foreignMatch.level, t.foreignMatch.paymentType, age);
+      const r = computeAwardRates(currentSettings, t.foreignMatch.level, t.foreignMatch.paymentType, age, tenureCtx(t.foreignMatch, workingSheet.dateTo, workingSheet.dateFrom));
       rates = makeRatesObj(r.weekday, r.saturday, r.sunday, r.publicHoliday);
     }
     let amount = 0;
@@ -3691,6 +3750,7 @@ function confirmSubmit(){
   };
 }
 function bdayNoteFor(r){
+  if(r.tenureSplit && !r.birthdayInPeriod) return "📅本期滿6個月，已自動調整費率";
   if(!r.birthdayInPeriod) return "";
   const isFixedRate = r.paymentType==="CA" || r.rateMode==="manual";
   if(isFixedRate) return "⚠️本期生日+1歲，固定/手動費率未自動調整，請確認費率";
@@ -3699,6 +3759,7 @@ function bdayNoteFor(r){
 // English equivalent of bdayNoteFor, used only for 會計資料 (accounting) --
 // that whole view/export is in English per spec.
 function bdayNoteForEn(r){
+  if(r.tenureSplit && !r.birthdayInPeriod) return "📅6 months reached this period - rate auto-adjusted";
   if(!r.birthdayInPeriod) return "";
   const isFixedRate = r.paymentType==="CA" || r.rateMode==="manual";
   if(isFixedRate) return "⚠️Birthday +1yr this period - fixed/manual rate not auto-adjusted, please confirm rate";
@@ -4840,7 +4901,7 @@ function openEmployeeEditModal(empId){
     const age = dob ? calcAge(dob, toISO(new Date())) : null;
     if(ptype==="CA"){ emp.rates={weekday:0,saturday:0,sunday:0,publicHoliday:0}; emp.cashRates={weekday:0,saturday:0,sunday:0,publicHoliday:0}; }
     else {
-      const r = computeAwardRates(currentSettings, level, ptype, age);
+      const r = computeAwardRates(currentSettings, level, ptype, age, tenureCtx({hireDate:$("#ehire",m).value}, toISO(new Date())));
       emp.rates=makeRatesObj(r.weekday,r.saturday,r.sunday,r.publicHoliday);
       emp.cashRates=makeRatesObj(r.weekday,r.saturday,r.sunday,r.publicHoliday);
     }
@@ -5196,6 +5257,12 @@ function renderSysSettings(container){
     <tbody>${s.juniorPct.map((j,i)=>`<tr><td><input data-jr="maxAge" type="number" value="${j.maxAge}" style="width:80px;"></td><td><input data-jr="pct" type="number" step="0.1" value="${(j.pct*100).toFixed(1)}" style="width:80px;"></td><td><button class="iconbtn" data-rmjr="${i}">✕</button></td></tr>`).join("")}</tbody></table></div>
     <div class="toolbar"><button id="addJunior">新增級距</button></div>
 
+    <h4 style="margin-top:16px;">18–20 歲且同一雇主做滿 6 個月以上 — 新制階段比例（佔 adult 費率百分比）</h4>
+    <div class="muted" style="margin-bottom:6px;">依「入職日期」判斷（滿 6 個月的次日起生效）；階段以計算期間的「開始日」對照，期間開始日在生效日當天或之後才套用。未滿 6 個月或沒有入職日期，仍用上方舊制比例。</div>
+    <div class="table-wrap"><table id="tenureTable"><thead><tr><th>生效日</th><th>18 歲 (%)</th><th>19 歲 (%)</th><th>20 歲 (%)</th><th></th></tr></thead>
+    <tbody>${(s.juniorTenure||[]).map((t,i)=>`<tr><td><input data-tn="from" type="date" value="${t.from}"></td>${[0,1,2].map(k=>`<td><input data-tn="p${k}" type="number" step="0.1" value="${(t.pct[k]*100).toFixed(1)}" style="width:80px;"></td>`).join("")}<td><button class="iconbtn" data-rmtn="${i}">✕</button></td></tr>`).join("")}</tbody></table></div>
+    <div class="toolbar"><button id="addTenure">新增階段</button></div>
+
     <h4 style="margin-top:16px;">加班/假日費率倍數</h4>
     <div class="table-wrap"><table><thead><tr>${cols4.map(([k,l])=>`<th>${l} 倍數</th>`).join("")}<th>Casual loading</th></tr></thead>
     <tbody>
@@ -5281,10 +5348,13 @@ function renderSysSettings(container){
   $("#addLevel").onclick = ()=>{ s.awardLevels.push({id:"L"+(s.awardLevels.length+1), name:"New level", baseRate:0}); renderSysSettings(container); };
   $all("[data-rmlv]").forEach(b=>b.onclick=()=>{ s.awardLevels.splice(Number(b.dataset.rmlv),1); renderSysSettings(container); });
   $("#addJunior").onclick = ()=>{ s.juniorPct.push({maxAge:99, pct:1.0}); renderSysSettings(container); };
+  $("#addTenure").onclick = ()=>{ s.juniorTenure.push({from:toISO(new Date()), pct:[1,1,1]}); renderSysSettings(container); };
+  $all("[data-rmtn]").forEach(b=>b.onclick=()=>{ s.juniorTenure.splice(Number(b.dataset.rmtn),1); renderSysSettings(container); });
   $all("[data-rmjr]").forEach(b=>b.onclick=()=>{ s.juniorPct.splice(Number(b.dataset.rmjr),1); renderSysSettings(container); });
   $("#rstAward").onclick = async ()=>{
     s.awardLevels = JSON.parse(JSON.stringify(DEFAULT_AWARD_LEVELS));
     s.juniorPct = JSON.parse(JSON.stringify(DEFAULT_JUNIOR_PCT));
+    s.juniorTenure = JSON.parse(JSON.stringify(DEFAULT_JUNIOR_TENURE));
     s.penalty = JSON.parse(JSON.stringify(DEFAULT_PENALTY));
     await saveSettings();
     renderSysSettings(container);
@@ -5301,6 +5371,12 @@ function renderSysSettings(container){
       s.juniorPct[i].pct = (Number(tr.querySelector('[data-jr="pct"]').value)||0)/100;
     });
     s.juniorPct.sort((a,b)=>a.maxAge-b.maxAge);
+    $all("#tenureTable tbody tr").forEach((tr,i)=>{
+      if(!s.juniorTenure[i]) return;
+      s.juniorTenure[i].from = tr.querySelector('[data-tn="from"]').value || s.juniorTenure[i].from;
+      s.juniorTenure[i].pct = [0,1,2].map(k=>(Number(tr.querySelector(`[data-tn="p${k}"]`).value)||0)/100);
+    });
+    s.juniorTenure.sort((a,b)=>a.from<b.from?-1:1);
     $all("[data-pen]").forEach(inp=>{
       s.penalty[inp.dataset.pen] = Number(inp.value)||0;
     });
