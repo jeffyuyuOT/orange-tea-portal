@@ -1927,7 +1927,39 @@ async function loadAllData(){
   currentStores = sortStores(await idbAll("stores"));
   await ensureStoreOrder(); // one-off backfill for stores saved before the order feature existed
   currentEmployees = await idbAll("employees");
+  await syncAwardRatesForEmployees();
   await loadRealStores();
+}
+// Jeff, 2026-12-21: "cheryl的rate員工資料管理也是到了20還停留在19的rate ...
+// 不按還原預設好像自己不會跳" -- an Award-mode employee's rates are STORED on the
+// employee record (the calc sheet itself recomputes at import time, which is why
+// 會計匯出 was already right), so the 員工資料管理 screen -- and the Cash rate the
+// calc sheet reads from the record -- stayed on the old age bracket until
+// 「還原預設」 was pressed. Refresh them automatically on load: only Award-mode,
+// non-CA/Direct employees with a DOB on file; Cash rate follows the Award rate
+// only when it was still identical to the old Award rate (i.e. never customised).
+async function syncAwardRatesForEmployees(){
+  const today = toISO(new Date());
+  let changed = 0;
+  for(const e of currentEmployees){
+    if(!e || e.rateMode==="manual" || e.paymentType==="CA" || e.paymentType==="Direct") continue;
+    if(!e.dob || !e.rates) continue;
+    const age = calcAge(e.dob, today);
+    if(age==null) continue;
+    const r = computeAwardRates(currentSettings, e.level, e.paymentType, age, tenureCtx(e, today, today));
+    const nu = makeRatesObj(r.weekday, r.saturday, r.sunday, r.publicHoliday);
+    // With weekendSplit off the editor stores Sunday = Saturday (one "Weekend" row).
+    if(!currentSettings.weekendSplit) nu.sunday = nu.saturday;
+    const cur = {...e.rates};
+    if(!currentSettings.weekendSplit) cur.sunday = cur.saturday;
+    if(ratesEqual(cur, nu)) continue;
+    const cashFollows = !e.cashRates || ratesEqual(e.cashRates, cur) || ratesEqual(e.cashRates, e.rates);
+    e.rates = nu;
+    if(cashFollows) e.cashRates = {...nu};
+    await idbPut("employees", e);
+    changed++;
+  }
+  if(changed){ currentEmployees = await idbAll("employees"); }
 }
 // Existing stores (saved before this feature) have no `.order` at all --
 // give each one its current (creation-order) position as a starting value,
