@@ -12,7 +12,7 @@ import { EmptyState } from '../../../components/ui/LoadingSpinner'
 export default function LeaveLimitsTab() {
   const { profile, currentStoreId } = useAuth()
   const isAdminUser = profile?.role === 'admin' || profile?.role === 'developer'
-  const [defaults, setDefaults] = useState({ weekday_max: '', weekend_max: '', notify_approver_on_leave: false })
+  const [defaults, setDefaults] = useState({ weekday_max: '', weekend_max: '', notify_approver_on_leave: true })
   const [savingDefaults, setSavingDefaults] = useState(false)
   const [periods, setPeriods] = useState([])
   const [form, setForm] = useState({ label: '', start: '', end: '', max: '' })
@@ -28,7 +28,9 @@ export default function LeaveLimitsTab() {
     setDefaults({
       weekday_max: d?.weekday_max ?? '',
       weekend_max: d?.weekend_max ?? '',
-      notify_approver_on_leave: !!d?.notify_approver_on_leave,
+      // Jeff, 2026-12-23: default ON -- no saved row yet (new store) or a null column shows ticked,
+      // matching notifyLeaveChange in lib/scheduleLock.js; only an explicit false shows unticked.
+      notify_approver_on_leave: d?.notify_approver_on_leave !== false,
     })
     setPeriods(p ?? [])
   }

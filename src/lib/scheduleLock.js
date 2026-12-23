@@ -220,7 +220,11 @@ export async function notifyLeaveChange({ profile, storeIds, text }) {
     supabase.from('leave_limit_defaults').select('store_id, notify_approver_on_leave').in('store_id', ids),
     supabase.from('stores').select('id, availability_approver_id').in('id', ids),
   ])
-  const notify = new Set((defaults ?? []).filter((d) => d.notify_approver_on_leave).map((d) => d.store_id))
+  // Jeff, 2026-12-23: "之後有新增新的店預設開啟" -- a store that has never saved its Leave limits
+  // tab has no leave_limit_defaults row yet; that now counts as ON. Only a store whose row
+  // explicitly says false (someone unticked the box and saved) stays off.
+  const explicit = new Map((defaults ?? []).map((d) => [d.store_id, d.notify_approver_on_leave]))
+  const notify = new Set(ids.filter((id) => !explicit.has(id) || explicit.get(id) !== false))
   const name = `${profile.first_name ?? ''} ${profile.last_name ?? ''}`.trim() || profile.email || 'A staff member'
   for (const s of stores ?? []) {
     if (!notify.has(s.id) || !s.availability_approver_id || s.availability_approver_id === profile.id) continue
