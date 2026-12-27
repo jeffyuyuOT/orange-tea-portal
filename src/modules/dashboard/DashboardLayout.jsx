@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../../lib/AuthContext'
 import { SECTIONS, canAccessPage } from '../../lib/permissions'
-import { supabase } from '../../lib/supabaseClient'
+import { fetchPhases } from '../../lib/phasesCache'
 import { currentTitle } from '../../lib/trainingJourney'
 import { badgeForKeys } from '../../lib/navBadges'
 import NavBadge from '../../components/ui/NavBadge'
@@ -43,10 +43,7 @@ export default function DashboardLayout() {
   // this whole badge used to be.
   const [phases, setPhases] = useState([])
   useEffect(() => {
-    supabase
-      .from('training_journey_phases')
-      .select('*')
-      .then(({ data }) => setPhases(data ?? []))
+    fetchPhases().then(setPhases)
   }, [])
   // Jeff, 2026-10-07 (8-point phase-merge request, point 1): Master now
   // reads as Phase 4's own color (the merged Expert tier no longer exists

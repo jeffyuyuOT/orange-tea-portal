@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { format, parseISO } from 'date-fns'
-import { supabase } from '../../../lib/supabaseClient'
+import { fetchPhases } from '../../../lib/phasesCache'
 import { dayHours, rosterDisplayName, pendingRosterName } from '../../../lib/excelRoster'
 import {
   shiftConflictsWithAvailability,
@@ -120,10 +120,7 @@ export default function RosterEntryGrid({
   const [phases, setPhases] = useState([])
   useEffect(() => {
     loadRosterDisplaySettings().then(setDisplayFormat)
-    supabase
-      .from('training_journey_phases')
-      .select('*')
-      .then(({ data }) => setPhases(data ?? []))
+    fetchPhases().then(setPhases)
   }, [])
 
   function checkConflict(row, date) {

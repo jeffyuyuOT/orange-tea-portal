@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../../../lib/supabaseClient'
 import Button from '../../../components/ui/Button'
+import { invalidatePhases } from '../../../lib/phasesCache'
 
 // Jeff, 2026-10-02 (Training Journey spec, point 5; phase-merge, 2026-10-07,
 // point 1): per-phase styling + pacing, backing `training_journey_phases`
@@ -63,6 +64,7 @@ export default function PhaseSettingTab() {
       )
     )
     setSaving(false)
+    invalidatePhases()
     const err = results.find((r) => r.error)?.error
     if (err) alert(err.message)
   }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../../../lib/supabaseClient'
+import { fetchPhases } from '../../../lib/phasesCache'
 import { useAuth } from '../../../lib/AuthContext'
 import LoadingSpinner, { EmptyState } from '../../../components/ui/LoadingSpinner'
 import Badge from '../../../components/ui/Badge'
@@ -36,10 +37,7 @@ export default function LearningTrackerPage() {
   // change, so fetched once here rather than per staff row.
   const [phases, setPhases] = useState([])
   useEffect(() => {
-    supabase
-      .from('training_journey_phases')
-      .select('*')
-      .then(({ data }) => setPhases(data ?? []))
+    fetchPhases().then(setPhases)
   }, [])
 
   function load() {

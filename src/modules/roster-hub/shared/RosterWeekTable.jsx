@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../../../lib/supabaseClient'
+import { fetchPhases } from '../../../lib/phasesCache'
 import { addDays, format, parseISO } from 'date-fns'
 import LoadingSpinner, { EmptyState } from '../../../components/ui/LoadingSpinner'
 import { rosterDisplayName, pendingRosterName } from '../../../lib/excelRoster'
@@ -10,7 +11,7 @@ import { loadRosterDisplaySettings, rosterTitleStyle } from '../../../lib/traini
 // Renders one week's schedule as a grid: staff down the side, weekdays
 // across the top. Used by both "My Roster" (filtered to one staff member)
 // and the Bulletin Board's store-wide Roster view.
-export default function RosterWeekTable({ period, onlyProfileId }) {
+export default function RosterWeekTable({ period, onlyProfileId, onlyNames }) {
   const [entries, setEntries] = useState([])
   const [loading, setLoading] = useState(true)
   const [orderByProfile, setOrderByProfile] = useState(new Map())
@@ -39,10 +40,7 @@ export default function RosterWeekTable({ period, onlyProfileId }) {
   const [phases, setPhases] = useState([])
   useEffect(() => {
     loadRosterDisplaySettings().then(setDisplayFormat)
-    supabase
-      .from('training_journey_phases')
-      .select('*')
-      .then(({ data }) => setPhases(data ?? []))
+    fetchPhases().then(setPhases)
   }, [])
 
   useEffect(() => {
@@ -61,7 +59,12 @@ export default function RosterWeekTable({ period, onlyProfileId }) {
     let active = true
     setLoading(true)
     let q = supabase.from('roster_entries').select('*').eq('roster_period_id', period.id)
-    if (onlyProfileId) q = q.eq('profile_id', onlyProfileId)
+    // Jeff, 2026-12-12: "Brisbane one的Tina說看不到她自己的班表" — her shifts were typed into Manage
+    // Roster as the plain name "Tina" (she is hidden from that grid, so the entries have no
+    // profile_id), and filtering on profile_id alone matched nothing. My Roster (onlyProfileId) now
+    // also takes this store's name-only entries whose typed name is one of the viewer's own names
+    // (onlyNames, lower-cased) — matched below, case-insensitively, after the fetch.
+    if (onlyProfileId) q = q.or(`profile_id.eq.${onlyProfileId},profile_id.is.null`)
     // roster_display_name is per-store — fetch it for THIS period's store
     // separately and fold it onto each entry's profile below, since a
     // roster_entries row itself carries no store_id of its own.
@@ -114,8 +117,15 @@ export default function RosterWeekTable({ period, onlyProfileId }) {
       const nameByProfile = new Map((nameRows ?? []).map((r) => [r.profile_id, r.roster_display_name]))
       const orderByProfile = new Map((nameRows ?? []).map((r) => [r.profile_id, r.roster_order]))
       const orderByPendingName = new Map((pendingRows ?? []).map((p) => [pendingRosterName(p).toLowerCase(), p.roster_order]))
+      const ownNames = new Set((onlyNames ?? []).map((n) => (n ?? '').trim().toLowerCase()).filter(Boolean))
+      const mine = (data ?? []).filter(
+        (e) =>
+          !onlyProfileId ||
+          e.profile_id === onlyProfileId ||
+          (!e.profile_id && ownNames.has((e.staff_name_raw ?? '').trim().toLowerCase()))
+      )
       setEntries(
-        (data ?? []).map((e) => {
+        mine.map((e) => {
           const p = e.profile_id ? profileById.get(e.profile_id) : null
           return {
             ...e,
@@ -166,7 +176,7 @@ export default function RosterWeekTable({ period, onlyProfileId }) {
     return () => {
       active = false
     }
-  }, [period, onlyProfileId])
+  }, [period, onlyProfileId, (onlyNames ?? []).join('|')]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loading) return <LoadingSpinner />
   if (!period) return <EmptyState label="Not available — this week's roster hasn't been published yet." />
