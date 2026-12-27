@@ -131,7 +131,7 @@ const ANNOUNCEMENT_LIST_SELECT =
   'creator:created_by(first_name,last_name), editor:updated_by(first_name,last_name)'
 
 export default function BulletinPage() {
-  const { currentStoreId, profile, refreshBulletinUpdates } = useAuth()
+  const { currentStoreId, profile, setHasBulletinUpdates } = useAuth()
   // Jeff, 2026-10-20 (point 3): "有勾選的話才能看到bulletin的roaster
   // tab，沒勾選的話就看不到" — a per-profile, per-STORE permission
   // (user_stores.can_view_roster_tab, User Management > My Dashboard — one
@@ -150,6 +150,9 @@ export default function BulletinPage() {
   const [importantOnly, setImportantOnly] = useState(false) // only meaningful while filter === 'announcement'
   const [loading, setLoading] = useState(true)
   const [items, setItems] = useState([])
+  // Jeff, 2026-12-27: set once load() has filled `items` for the first time, so the Sidebar-dot
+  // sync below never reads the initial empty list as "nothing new".
+  const [itemsLoaded, setItemsLoaded] = useState(false)
   const [openAnnouncementId, setOpenAnnouncementId] = useState(null) // null closed, 'new', or uuid
   const [openRosterPeriod, setOpenRosterPeriod] = useState(null)
 
@@ -459,12 +462,32 @@ export default function BulletinPage() {
 
     const merged = [...announcementItems, ...complaintItems, ...rosterItems, ...quizReminders].sort((a, b) => b.date - a.date)
     setItems(merged)
+    setItemsLoaded(true)
     setLoading(false)
   }
 
   useEffect(() => {
     load()
   }, [currentStoreId, profile?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Jeff, 2026-12-27: the Sidebar's Bulletin dot used to be recomputed by AuthContext's
+  // refreshBulletinUpdates (6 more API requests) every time something here was opened or saved,
+  // even though this page already holds exactly those rows. Same definition as that function:
+  // a normal announcement updated within the last month that's New/Update, any customer
+  // complaint that's New/Update (no month window), or a roster week never opened. Quiz
+  // reminders never counted. Runs after load() and after every local patch (opening an item,
+  // closing the detail modal), so the dot clears the same moment the item's own badge does.
+  useEffect(() => {
+    if (!itemsLoaded || !setHasBulletinUpdates) return
+    const oneMonthAgo = addMonths(new Date(), -1)
+    const hasUpdates = items.some((i) => {
+      if (i.type === 'announcement') return i.date >= oneMonthAgo && (i.isNewItem || i.hasUpdate)
+      if (i.type === 'customer_complaint') return i.isNewItem || i.hasUpdate
+      if (i.type === 'roster') return !!i.isNew
+      return false
+    })
+    setHasBulletinUpdates(hasUpdates)
+  }, [items, itemsLoaded, setHasBulletinUpdates])
 
   const visible = useMemo(() => {
     const byType = filter ? items.filter((i) => i.type === filter) : items
@@ -538,10 +561,9 @@ export default function BulletinPage() {
           .from('roster_period_views')
           .upsert({ profile_id: profile.id, roster_period_id: item.raw.id, viewed_at: new Date().toISOString() }, { onConflict: 'profile_id,roster_period_id' })
           .then(() => {
+            // Clears the Sidebar's Bulletin dot too, if this was the last unviewed thing —
+            // the items effect above recomputes it from this patch.
             setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, isNew: false } : i)))
-            // Clears the Sidebar's Bulletin dot too, if this was the last
-            // unviewed thing — see AuthContext.jsx's hasBulletinUpdates.
-            refreshBulletinUpdates?.()
           })
       }
     }
@@ -700,12 +722,10 @@ export default function BulletinPage() {
             setItems((prev) =>
               prev.map((i) => (i.id === `announcement-${closedId}` ? { ...i, isNewItem: false, hasUpdate: false } : i))
             )
-            refreshBulletinUpdates?.()
           }}
           onSaved={() => {
             setOpenAnnouncementId(null)
             load()
-            refreshBulletinUpdates?.()
           }}
         />
       )}

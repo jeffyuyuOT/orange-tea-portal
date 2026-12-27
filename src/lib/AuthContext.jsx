@@ -886,6 +886,9 @@ export function AuthProvider({ children }) {
     refreshFormulaUpdates,
     hasBulletinUpdates,
     refreshBulletinUpdates,
+    // Jeff, 2026-12-27: BulletinPage already holds every row this dot is computed from, so it
+    // sets the dot itself instead of re-running refreshBulletinUpdates' six queries (API log quota).
+    setHasBulletinUpdates,
     unreadMessageCount,
     refreshUnreadMessages,
     hasTimeDiscrepancies,
